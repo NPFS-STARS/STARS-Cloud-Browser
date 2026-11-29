@@ -7,6 +7,7 @@ let pollTimer;
 let wantLive = true;
 let liveConnected = false;
 let manualOwned = false;
+let privacyActive = false;
 let manualTimer;
 let manualBusy = false;
 let gesture = null;
@@ -38,6 +39,14 @@ async function refresh() {
     const data = await (await api('/api/status')).json();
     document.documentElement.dataset.connection = 'online';
     $('connectionBadge').textContent = 'Connected';
+    privacyActive = data.privacy_active === true;
+    if (privacyActive && !data.manual_owned) {
+      if (manualOwned) finishManualUI();
+      $('aiPill').textContent = 'Privacy locked';
+      $('screen').removeAttribute('src'); liveConnected = false;
+      showStatus('Secure sign-in remains paused. Choose Secure sign-in to regain control.');
+      return;
+    }
     viewport = data.viewport || viewport;
     if (document.activeElement !== $('url')) $('url').value = data.url === 'about:blank' ? '' : data.url;
     const tabs = $('tabs');
@@ -55,7 +64,7 @@ async function refresh() {
     const unattended = data.mcp_unattended === true;
     document.documentElement.dataset.aiGrant = unattended || remaining > 0 ? 'active' : 'locked';
     $('grantStatus').textContent = unattended ? 'Unattended · until revoked' : remaining > 0 ? ('Enabled · ' + Math.ceil(remaining / 60) + ' min remaining') : 'Locked · permission required';
-    $('aiPill').textContent = data.manual_active ? 'Manual control' : unattended ? 'AI unattended' : remaining > 0 ? 'AI enabled' : 'AI locked';
+    $('aiPill').textContent = privacyActive ? 'Private sign-in' : data.manual_active ? 'Manual control' : unattended ? 'AI unattended' : remaining > 0 ? 'AI enabled' : 'AI locked';
     $('resumeUnattended').hidden = !data.mcp_unattended_configured || unattended;
     showStatus(`${data.title || 'New tab'} · ${data.url}`);
     if (!liveConnected) {
@@ -92,7 +101,7 @@ $('url').addEventListener('keydown', e => { if(e.key === 'Enter') $('go').click(
 $('typing').addEventListener('keydown', e => { if(e.key === 'Enter') $('send').click(); });
 $('snapshot').addEventListener('click', refresh);
 function syncLive() {
-  if (wantLive && !document.hidden) {
+  if (wantLive && !document.hidden && (!privacyActive || manualOwned)) {
     if (!liveConnected) {
       liveConnected = true;
       $('screen').src = `/api/live?fps=${Number($('liveFps').value)}`;
@@ -248,18 +257,25 @@ function finishManualUI() {
   delete document.documentElement.dataset.manual;
   delete document.documentElement.dataset.keyboard;
   $('manualToolbar').hidden = true;
-  $('typing').blur();
+  $('typing').value = ''; $('typing').type = 'text'; $('typing').blur();
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 }
-$('takeControl').addEventListener('click', async () => {
-  if (manualBusy || manualOwned) return;
+async function takeControl(secure) {
+  if (manualBusy || (manualOwned && !secure)) return;
   manualBusy = true;
   // Must request native fullscreen while this trusted click is active.
   if (document.documentElement.requestFullscreen && !document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
   try {
-    const state = await manualAction('take');
+    const state = await manualAction(secure ? 'secure_take' : 'take');
     if (!state.manual_owned) throw new Error('Manual lease not granted');
     manualOwned = true;
+    privacyActive = state.privacy_active === true;
+    $('manualLabel').textContent = privacyActive ? 'AI paused · private' : 'Manual control';
+    $('releaseControl').textContent = privacyActive ? 'End private sign-in' : 'Return to AI';
+    $('secureStart').hidden = privacyActive;
+    $('typing').type = privacyActive ? 'password' : 'text';
+    clearInterval(manualTimer);
+    syncLive();
     document.documentElement.dataset.manual = 'active';
     $('manualToolbar').hidden = false;
     manualTimer = setInterval(async () => {
@@ -270,11 +286,18 @@ $('takeControl').addEventListener('click', async () => {
     await refresh();
   } catch (err) { finishManualUI(); showStatus(err.message); }
   finally { manualBusy = false; }
-});
+}
+$('takeControl').addEventListener('click', () => takeControl(false));
+$('secureControl').addEventListener('click', () => takeControl(true));
+$('secureStart').addEventListener('click', () => takeControl(true));
 $('releaseControl').addEventListener('click', async () => {
   if (manualBusy) return;
   manualBusy = true;
-  try { await manualAction('release'); finishManualUI(); await refresh(); }
+  try {
+    if (privacyActive && !confirm('End private sign-in? All remote tabs will close. Website cookies remain in the shared profile and AI can access them after you resume.')) return;
+    await manualAction(privacyActive ? 'secure_release' : 'release');
+    privacyActive = false; finishManualUI(); await refresh(); syncLive();
+  }
   catch(err) { showStatus(err.message); }
   finally { manualBusy = false; }
 });
@@ -313,7 +336,7 @@ setInterval(() => { if (!document.hidden && $('filesPanel').open) listFiles(); }
 // Only refresh when the phone is looking at the browser. No permanent rapid screenshot stream.
 document.addEventListener('visibilitychange', () => { syncLive(); if(!document.hidden) refresh(); });
 window.addEventListener('pagehide', () => {
-  if (manualOwned) fetch('/api/manual', {method:'POST',credentials:'same-origin',keepalive:true,headers:{'Content-Type':'application/json','X-STARS-BROWSER-UI':'1'},body:JSON.stringify({action:'release'})}).catch(() => {});
+  if (manualOwned && !privacyActive) fetch('/api/manual', {method:'POST',credentials:'same-origin',keepalive:true,headers:{'Content-Type':'application/json','X-STARS-BROWSER-UI':'1'},body:JSON.stringify({action:'release'})}).catch(() => {});
   liveConnected=false; $('screen').removeAttribute('src');
 });
 pollTimer = setInterval(refresh, 7000);
