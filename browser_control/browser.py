@@ -69,6 +69,9 @@ class BrowserController:
                 await page.close(run_before_unload=False)
             if len(self.context.pages) != 1 or self.context.pages[0].url != "about:blank":
                 raise RuntimeError("Privacy handoff could not verify a neutral tab")
+            # Prevent private downloads or staged input files from leaking to MCP.
+            # Viewer must save any wanted files before explicit secure release.
+            await self.transfers.close()
             self.selected = 0
             self.view_mode = "desktop"
 
