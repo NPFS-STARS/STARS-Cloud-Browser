@@ -25,10 +25,12 @@ class ManualControl:
     def owns(self, session):
         return self.active() and hmac.compare_digest(self.owner, self._digest(session))
 
-    async def change(self, session, action, scrub=None):
+    async def change(self, session, action, scrub=None, authorize=None):
         if not session or action not in ("take", "renew", "release", "secure_take", "secure_release"):
             raise ValueError("Invalid manual control request")
         async with self.lock:
+            if authorize is not None:
+                authorize()
             if self.active() and not self.owns(session):
                 raise PermissionError("Another viewer holds manual control")
             private = self.private()
@@ -48,6 +50,8 @@ class ManualControl:
                 # Do not expose the sensitive page on handoff. Keep cookies;
                 # close every tab and create one neutral blank tab first.
                 await scrub()
+                if authorize is not None:
+                    authorize()
                 self.privacy.set(False)
             if action in ("release", "secure_release"):
                 self.owner = None
