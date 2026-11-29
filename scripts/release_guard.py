@@ -28,7 +28,7 @@ SHA = re.compile(r"[0-9a-f]{64}")
 REV = re.compile(r"[0-9a-f]{40}")
 REQUIRED = ("source_regression", "race_suite", "exact_artifact_runtime",
             "privacy_restart", "negative_auth", "resource_limits", "rollback_review",
-            "scheduler_coordinated", "owner_session_clear", "independent_recovery")
+            "scheduler_coordinated", "owner_session_clear", "ingress_quiesced", "independent_recovery")
 class Stop(RuntimeError):
     pass
 
@@ -59,6 +59,8 @@ def protected(path, directory=False, private=True):
          "Invalid release record type")
 
 def read_plan(path):
+    protected(ROOT, True, private=False)
+    protected(ROOT/"security", True, private=False)
     protected(TRUST, True)
     protected(KEY)
     need(path.parent == TRUST, "Plan must reside in protected release-trust directory")
@@ -88,7 +90,7 @@ def validate_plan(p):
         need(now < expires <= now + dt.timedelta(hours=24), "Approval expired or too broad")
     except (ValueError, TypeError, KeyError):
         raise Stop("Invalid approval expiry") from None
-    for k in ("compose_sha256", "guard_sha256", "seccomp_sha256", "checkpoint_sha256"):
+    for k in ("compose_sha256", "guard_sha256", "seccomp_sha256", "checkpoint_sha256", "env_sha256"):
         need(isinstance(p.get(k), str) and SHA.fullmatch(p[k]), "Missing pinned config/checkpoint hash")
     need(isinstance(p.get("checkpoint_id"), str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", p["checkpoint_id"]),
          "Invalid checkpoint ID")
@@ -111,7 +113,8 @@ def boundary(c):
     return (c["Config"]["User"], h["ReadonlyRootfs"], h["NetworkMode"],
             h["RestartPolicy"]["Name"], h["PortBindings"], sorted(h.get("CapDrop") or []),
             sorted(h.get("SecurityOpt") or []), h["Memory"], h["PidsLimit"], h["NanoCpus"],
-            sorted((m["Name"],m["Destination"],m["RW"]) for m in c["Mounts"] if m["Type"]=="volume"))
+            sorted((m["Type"],m.get("Name",m.get("Source","")),m["Destination"],m["RW"]) for m in c["Mounts"]),
+            sorted(c["Config"].get("Env") or []), h["Privileged"], h.get("Devices"), h.get("CapAdd"), h.get("ShmSize"), h.get("Tmpfs"))
 
 def healthy():
     with urllib.request.urlopen("http://127.0.0.1:8811/healthz", timeout=3) as response:
@@ -205,6 +208,8 @@ def cutover(path):
         for file,k in ((compose,"compose_sha256"),(guard,"guard_sha256"),(ROOT/"security/seccomp_profile.json","seccomp_sha256")):
             protected(file, private=False)
             need(digest(file)==p[k],"Installed configuration changed")
+        protected(ROOT/".env")
+        need(digest(ROOT/".env")==p["env_sha256"],"Private configuration changed")
         checkpoint(p)
         new_compose,new_guard=render(p,compose.read_text(),guard.read_text())
         need(input("Type approved new image ID to begin maintenance: ").strip()==p["new_image"],"Cancelled")
@@ -213,6 +218,7 @@ def cutover(path):
         need(container()["Image"]==p["old_image"] and image(p["new_tag"])["Id"]==p["new_image"],"Image changed during confirmation")
         for file,k in ((compose,"compose_sha256"),(guard,"guard_sha256"),(ROOT/"security/seccomp_profile.json","seccomp_sha256")):
             need(digest(file)==p[k],"Configuration changed during confirmation")
+        need(digest(ROOT/".env")==p["env_sha256"],"Private configuration changed during confirmation")
         checkpoint(p)
         print("Starting guarded change. On failure the browser will remain stopped; follow reviewed rollback.")
         try:
@@ -233,7 +239,7 @@ def cutover(path):
                 time.sleep(2)
             else: raise Stop("Candidate health timeout")
             n=container()
-            need(n["Image"]==p["new_image"] and boundary(n)==boundary(c),"Running boundary mismatch")
+            need(n["Image"]==p["new_image"] and boundary(n)==boundary(c) and digest(ROOT/".env")==p["env_sha256"],"Running boundary mismatch")
             run("python3","security/firewall.py","--check")
             print("LOCAL CUTOVER CHECKS PASSED. Independent phone/MCP/TLS acceptance still required.")
         except BaseException:
