@@ -227,12 +227,18 @@ class BrowserController:
             await self._page().keyboard.press(key)
             return self._page().url
 
-    async def scroll(self, dy: int) -> str:
+    async def scroll(self, dy: int, x: float | None = None, y: float | None = None) -> str:
         if not isinstance(dy,int) or abs(dy)>1600:
             raise ValueError("Scroll must be an integer within 1600 pixels")
         async with self.lock:
-            await self._page().mouse.wheel(0,dy)
-            return self._page().url
+            page = self._page()
+            if x is not None or y is not None:
+                view = page.viewport_size or {"width": self.width, "height": self.height}
+                if x is None or y is None or not 0 <= x < view["width"] or not 0 <= y < view["height"]:
+                    raise ValueError("Scroll coordinates outside viewport")
+                await page.mouse.move(x, y)
+            await page.mouse.wheel(0,dy)
+            return page.url
 
     async def tab_new(self) -> int:
         async with self.lock:
