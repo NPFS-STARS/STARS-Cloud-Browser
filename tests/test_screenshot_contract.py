@@ -4,7 +4,11 @@ import base64
 from browser_control import service
 
 
-def test_browser_screenshot_returns_base64_string(monkeypatch):
+def test_browser_screenshot_returns_base64_string(monkeypatch, tmp_path):
+    from browser_control.privacy import PrivacyLatch
+    tmp_path.chmod(0o700)
+    monkeypatch.setenv('STARS_BROWSER_PASSKEY_DB', str(tmp_path/'credentials.sqlite3'))
+    monkeypatch.setattr(service.manual, 'privacy', PrivacyLatch())
     fixture = bytes([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]) + b"fakepng"
     async def fake_capture():
         return fixture
