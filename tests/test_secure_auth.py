@@ -102,3 +102,60 @@ def test_origin_configuration(monkeypatch):
         BackendConfig.from_environment()
     monkeypatch.setenv("DISPLAY",":99")
     assert BackendConfig.from_environment().graphical
+
+@pytest.mark.asyncio
+async def test_real_mcp_dispatch_and_viewer_privacy(state, monkeypatch):
+    from browser_control import service
+    from browser_control.security import issue_session
+    from httpx import AsyncClient, ASGITransport
+    monkeypatch.setattr(service.manual,"privacy",state)
+    monkeypatch.setattr(service.manual,"owner",None)
+    monkeypatch.setattr(service.manual,"until",0)
+    monkeypatch.setenv("STARS_BROWSER_UI_SECRET","s"*48)
+    monkeypatch.setenv("STARS_BROWSER_MCP_TOKEN","m"*48)
+    monkeypatch.setenv("STARS_BROWSER_ALLOWED_HOST","test.example.ts.net")
+    monkeypatch.setenv("STARS_BROWSER_PROFILE_ROLE","shared")
+    scrubbed=[]
+    async def fake_status():
+        return {"url":"https://example.org/private","title":"Sensitive title","tabs":[]}
+    async def fake_screen(fmt="png"):
+        return b"test-frame"
+    async def scrub():
+        scrubbed.append(True)
+    monkeypatch.setattr(service.controller,"status",fake_status)
+    monkeypatch.setattr(service.controller,"screenshot",fake_screen)
+    monkeypatch.setattr(service.controller,"clear_sensitive_tabs",scrub)
+    base="https://test.example.ts.net"
+    headers={"Origin":base,"X-Stars-Browser-UI":"1"}
+    transport=ASGITransport(app=service.app)
+    async with AsyncClient(transport=transport,base_url=base) as owner, AsyncClient(transport=transport,base_url=base) as other:
+        assert (await owner.post("/api/manual",headers=headers,json={"action":"secure_take"})).status_code==401
+        owner.cookies.set("stars_browser_session",issue_session("s"*48))
+        other.cookies.set("stars_browser_session",issue_session("s"*48))
+        assert (await owner.post("/api/manual",headers=headers,json={"action":"secure_take"})).json()["privacy_active"]
+        assert (await owner.get("/api/status")).json()["title"]=="Sensitive title"
+        redacted=(await other.get("/api/status")).json()
+        assert redacted["privacy_active"] and "title" not in redacted and "url" not in redacted
+        for path in ("/api/screenshot","/api/snapshot","/api/files"):
+            assert (await other.get(path)).status_code==409
+        assert (await owner.get("/api/screenshot")).content==b"test-frame"
+        assert (await other.post("/api/manual",headers=headers,json={"action":"secure_release"})).status_code==409
+        assert (await owner.post("/api/manual",headers=headers,json={"action":"release"})).status_code==409
+        # Test every actual FastMCP-registered function: guard executes before
+        # argument/body execution, including all reads and file operations.
+        import inspect
+        tools=await service.mcp.list_tools()
+        assert len(tools)>=19
+        for tool in tools:
+            fn=service.mcp._tool_manager.get_tool(tool.name).fn
+            args={name:None for name,p in inspect.signature(fn).parameters.items() if p.default is inspect.Parameter.empty}
+            with pytest.raises(PermissionError,match="Human-only privacy mode"):
+                await fn(**args)
+        with pytest.raises(Exception,match="Human-only privacy mode"):
+            await service.mcp.call_tool("browser_screenshot",{})
+        assert (await owner.post("/api/manual",headers=headers,json={"action":"secure_release"})).status_code==200
+        assert scrubbed==[True]
+        assert not state.active()
+        assert await service.mcp._tool_manager.get_tool("browser_screenshot").fn()=="dGVzdC1mcmFtZQ=="
+        monkeypatch.setenv("STARS_BROWSER_PROFILE_ROLE","human")
+        assert (await owner.post("/mcp/mcp",headers={"Authorization":"Bearer "+"m"*48},json={})).status_code==403
