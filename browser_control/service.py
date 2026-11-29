@@ -331,6 +331,7 @@ async def live_view(request: Request, fps: int = 2):
         try:
             while not await request.is_disconnected():
                 try:
+                    require_ui(request)
                     picture = await controller.screenshot("jpeg")
                 except Exception:
                     break
