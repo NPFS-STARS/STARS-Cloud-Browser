@@ -21,9 +21,17 @@ import subprocess
 import time
 import urllib.request
 import uuid
+import signal
 
 ROOT = Path("/opt/stars-cloud-browser")
 NAME = "stars-cloud-browser-browser-1"
+NETWORK = "stars-cloud-browser_browser-egress"
+VOLUMES = {("stars-cloud-browser_browser-profile","/data/profile"),
+           ("stars-cloud-browser_browser-passkeys","/data/passkeys")}
+SAFE_ENV = {"PATH":"/usr/sbin:/usr/bin:/sbin:/bin", "HOME":"/root",
+            "LANG":"C.UTF-8", "DOCKER_HOST":"unix:///var/run/docker.sock",
+            "COMPOSE_PROJECT_NAME":"stars-cloud-browser",
+            "COMPOSE_FILE":"/opt/stars-cloud-browser/compose.yaml"}
 APPROVALS = ROOT / "security/release-approvals"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 TAG = re.compile(r"stars-cloud-browser:[0-9A-Za-z][0-9A-Za-z._-]{0,79}")
@@ -43,7 +51,7 @@ def run(*args, timeout=60):
     # Do not echo subprocess output or command errors containing secret data.
     try:
         return subprocess.run(args, cwd=ROOT, check=True, capture_output=True,
-                              text=True, timeout=timeout).stdout
+                              text=True, timeout=timeout, env=SAFE_ENV).stdout
     except (OSError, subprocess.SubprocessError):
         raise Stop("Command failed: " + " ".join(args[:2])) from None
 
@@ -61,6 +69,13 @@ def protected(path, directory=False, private=True):
     need(stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode),
          "Invalid release record type")
 
+def unique_keys(pairs):
+    result={}
+    for key,value in pairs:
+        need(key not in result,"Duplicate key in release record")
+        result[key]=value
+    return result
+
 def read_record(path):
     protected(ROOT, True, private=False)
     protected(ROOT/"security", True, private=False)
@@ -68,7 +83,7 @@ def read_record(path):
     need(path.parent == APPROVALS and path.suffix == ".json", "Plan must reside in protected release-approvals directory")
     protected(path)
     need(path.stat().st_size <= 65536, "Approval plan exceeds size limit")
-    plan = json.loads(path.read_text())
+    plan = json.loads(path.read_text(), object_pairs_hook=unique_keys)
     need(isinstance(plan,dict),"Invalid approval record")
     return plan
 
@@ -119,11 +134,52 @@ def boundary(c):
             h["RestartPolicy"]["Name"], h["PortBindings"], sorted(h.get("CapDrop") or []),
             sorted(h.get("SecurityOpt") or []), h["Memory"], h["PidsLimit"], h["NanoCpus"],
             sorted((m["Type"],m.get("Name",m.get("Source","")),m["Destination"],m["RW"]) for m in c["Mounts"]),
-            sorted(c["Config"].get("Env") or []), h["Privileged"], h.get("Devices"), h.get("CapAdd"), h.get("ShmSize"), h.get("Tmpfs"))
+            sorted(c["Config"].get("Env") or []), h["Privileged"], h.get("Devices"), h.get("CapAdd"), h.get("ShmSize"), h.get("Tmpfs"),
+            h.get("PidMode"),h.get("IpcMode"),h.get("UTSMode"),h.get("UsernsMode"),
+            h.get("DeviceRequests"),h.get("PublishAllPorts"),h.get("CgroupnsMode"),
+            sorted(c["NetworkSettings"]["Networks"]))
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):
+        return None
 
 def healthy():
-    with urllib.request.urlopen("http://127.0.0.1:8811/healthz", timeout=3) as response:
-        return json.loads(response.read(4096)).get("ready") is True
+    # Never honor inherited proxy settings or a redirect off the local service.
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+    with opener.open("http://127.0.0.1:8811/healthz",timeout=3) as response:
+        data=json.loads(response.read(4096))
+        return response.status==200 and data.get("service")=="stars-cloud-browser" and data.get("ready") is True
+
+def verify_baseline(c):
+    h=c["HostConfig"]
+    need(c["Config"]["User"]=="10001:10001" and h["ReadonlyRootfs"] is True and
+         h["Privileged"] is False and not h.get("CapAdd") and
+         h["RestartPolicy"]["Name"]=="no" and h["PortBindings"]=={"8811/tcp":[{"HostIp":"127.0.0.1","HostPort":"8811"}]} and
+         not h.get("PublishAllPorts") and set(h.get("CapDrop") or [])=={"ALL"},
+         "Unexpected production security configuration")
+    opts=h.get("SecurityOpt") or []
+    sec=[x for x in opts if x.startswith("seccomp=")]
+    need("no-new-privileges:true" in opts and len(sec)==1 and
+         sec[0].startswith("seccomp={") and len(opts)==2,
+         "Missing or unexpected production sandbox policy")
+    need(h["NetworkMode"]==NETWORK and set(c["NetworkSettings"]["Networks"])=={NETWORK} and
+         h.get("PidMode")!="host" and h.get("IpcMode")=="private" and
+         h.get("UTSMode")!="host" and not h.get("Devices") and not h.get("DeviceRequests"),
+         "Unexpected namespace, network or device access")
+    need(0<h["Memory"]<=1258291200 and 0<h["PidsLimit"]<=160 and
+         0<h["NanoCpus"]<=1250000000 and 0<h["ShmSize"]<=268435456,
+         "Unexpected or unbounded production resources")
+    mounts=c["Mounts"]
+    need(len(mounts)==2 and all(m["Type"]=="volume" and m["RW"] is True for m in mounts)
+         and {(m["Name"],m["Destination"]) for m in mounts}==VOLUMES,
+         "Unexpected persistent storage or host mount")
+    labels=c["Config"].get("Labels") or {}
+    need(labels.get("com.docker.compose.project")=="stars-cloud-browser" and
+         labels.get("com.docker.compose.service")=="browser" and
+         labels.get("com.docker.compose.project.config_files")==str(ROOT/"compose.yaml") and
+         labels.get("com.docker.compose.project.working_dir")==str(ROOT),
+         "Unexpected Compose project ownership")
+
 
 def preflight(tag, expected):
     need(TAG.fullmatch(tag) and DIGEST.fullmatch(expected), "Invalid candidate reference")
@@ -131,11 +187,7 @@ def preflight(tag, expected):
     c = container()
     need(c["State"]["Running"] and c["State"]["Health"]["Status"]=="healthy" and healthy(),
          "Existing browser is not healthy")
-    h=c["HostConfig"]
-    need(c["Config"]["User"]=="10001:10001" and h["ReadonlyRootfs"] and
-         h["RestartPolicy"]["Name"]=="no" and h["PortBindings"]=={"8811/tcp":[{"HostIp":"127.0.0.1","HostPort":"8811"}]} and
-         "ALL" in (h.get("CapDrop") or []) and
-         "no-new-privileges:true" in (h.get("SecurityOpt") or []), "Unexpected production security configuration")
+    verify_baseline(c)
     need(shutil.disk_usage(ROOT).free >= 2*1024**3,"Less than 2 GiB free")
     run("python3","security/firewall.py","--check")
     run("docker","compose","config","--quiet")
@@ -275,15 +327,16 @@ def checkpoint(p):
     manifest=folder/"release-checkpoint.json"
     protected(manifest)
     need(digest(manifest)==p["checkpoint_sha256"],"Recovery checkpoint manifest mismatch")
-    data=json.loads(manifest.read_text())
+    data=json.loads(manifest.read_text(),object_pairs_hook=unique_keys)
     need(data.get("image")==p["old_image"],"Wrong recovery image")
+    need(data.get("kind")=="complete-recovery","Checkpoint is not marked complete recovery")
     entries=data.get("files",{})
     need(isinstance(entries,dict) and {"compose.yaml","startup_guard.py","auth-backup","profile-backup","source-backup"}<=set(entries),"Recovery checkpoint incomplete")
     for name, value in entries.items():
-        need(re.fullmatch(r"[A-Za-z0-9_.-]{1,80}",name) and name not in (".","..") and SHA.fullmatch(value),"Invalid checkpoint entry")
+        need(re.fullmatch(r"[A-Za-z0-9_.-]{1,80}",name) and name not in (".","..") and isinstance(value,str) and SHA.fullmatch(value),"Invalid checkpoint entry")
         path=folder/name
         protected(path)
-        need(digest(path)==value,"Recovery checkpoint file changed")
+        need(path.stat().st_size>0 and digest(path)==value,"Recovery checkpoint file empty or changed")
     need(entries["compose.yaml"]==p["compose_sha256"] and entries["startup_guard.py"]==p["guard_sha256"],"Recovery configuration does not match approval")
     return folder
 
