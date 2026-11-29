@@ -6,7 +6,13 @@
 
 The app is an independently operated STARS component. **It is not STARS Commander or Jarvis PC Link**, and it does not inherit their admin permissions or credentials.
 
-## Current build
+## Updating an existing installation
+
+Follow the [SSH upgrade and guarded rollback sequence](docs/SETUP_AND_SECURITY.md#14a-updating-an-existing-installation-from-ssh). Do not use the fresh-install commands to upgrade a running service. The candidate must pass exact-artifact acceptance before cutover.
+
+**v0.7.0 RC3 is staged, not deployed.** See the [compatibility plan](docs/v070-compatibility-plan.md) and [draft PR #2](https://github.com/NPFS-STARS/STARS-Cloud-Browser/pull/2) for release evidence and outstanding gates.
+
+## Historical v0.4.1 baseline
 
 - `v0.4.1` — Python 3.12 Debian Slim, system Chromium, Playwright, FastAPI + FastMCP.
 - Live-tested VPS image: `stars-cloud-browser:0.4.1-local` (`sha256:6eeb1bec3cc6bb8fa78c9121468a5d781964969c916e1cccd1fe1f22c1010dc9`).
