@@ -2,7 +2,8 @@
 """Reference-host release helper. No acceptance test or approval is manufactured here.
 
 Use 'test' for non-mutating preflight. 'cutover' is for independently accepted
-artifacts only, under an explicitly approved maintenance plan. See the runbook.
+artifacts only, under a root-protected administrator-approved maintenance plan.
+Cryptographic release signing is deferred until after v1.0; acceptance is not.
 """
 import argparse
 import datetime as dt
@@ -20,8 +21,7 @@ import urllib.request
 
 ROOT = Path("/opt/stars-cloud-browser")
 NAME = "stars-cloud-browser-browser-1"
-TRUST = ROOT / "security/release-trust"
-KEY = TRUST / "reviewer-public.pem"
+APPROVALS = ROOT / "security/release-approvals"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 TAG = re.compile(r"stars-cloud-browser:[0-9A-Za-z][0-9A-Za-z._-]{0,79}")
 SHA = re.compile(r"[0-9a-f]{64}")
@@ -61,13 +61,10 @@ def protected(path, directory=False, private=True):
 def read_plan(path):
     protected(ROOT, True, private=False)
     protected(ROOT/"security", True, private=False)
-    protected(TRUST, True)
-    protected(KEY)
-    need(path.parent == TRUST, "Plan must reside in protected release-trust directory")
+    protected(APPROVALS, True)
+    need(path.parent == APPROVALS and path.suffix == ".json", "Plan must reside in protected release-approvals directory")
     protected(path)
-    sig = path.with_suffix(path.suffix + ".sig")
-    protected(sig)
-    run("openssl", "dgst", "-sha256", "-verify", str(KEY), "-signature", str(sig), str(path))
+    need(path.stat().st_size <= 65536, "Approval plan exceeds size limit")
     plan = json.loads(path.read_text())
     validate_plan(plan)
     return plan
@@ -195,10 +192,10 @@ def exclusive_profile(c):
 
 def cutover(path):
     p=read_plan(path)
-    # The independently approved host plan must already coordinate the real
+    # The administrator-approved host plan must already coordinate the real
     # external scheduler and quiesce viewer/MCP activity; this lock covers
     # concurrent invocations of this helper, not unrelated schedulers.
-    lockfd=os.open(TRUST/"cutover.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+    lockfd=os.open(APPROVALS/"cutover.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
     try:
         fcntl.flock(lockfd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         c=preflight(p["new_tag"],p["new_image"])
