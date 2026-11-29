@@ -127,7 +127,7 @@
       <details class="panel card" id="accessPanel">
         <summary>
           <span class="panel-icon" aria-hidden="true">✧</span>
-          <span class="panel-heading"><strong>AI access</strong><small>Explicit, temporary control over browser actions</small></span>
+          <span class="panel-heading"><strong>AI access</strong><small>Owner-controlled temporary or unattended access</small></span>
           <span class="chevron" aria-hidden="true">⌄</span>
         </summary>
         <div class="panel-content">
@@ -142,8 +142,9 @@
             </label>
             <button id="grant" class="primary-btn" type="button">Allow AI</button>
             <button id="revoke" class="danger-btn" type="button">Revoke</button>
+            <button id="resumeUnattended" class="secondary-btn" type="button" hidden>Resume unattended</button>
           </div>
-          <p class="helper-text">AI control is locked by default. Permission expires automatically, and you can revoke it at any time.</p>
+          <p class="helper-text">AI control is locked by default unless the VPS operator explicitly enables unattended access. Revoke stops new AI-controlled actions and persists across restarts. Website permissions and consequential-action approvals still apply.</p>
         </div>
       </details>
     </div>
