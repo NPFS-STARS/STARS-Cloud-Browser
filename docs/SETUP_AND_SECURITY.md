@@ -373,7 +373,7 @@ Do **not** run `tailscale serve reset` or blindly flush iptables; both may disru
 
 **This is a version-independent operator runbook, not permission to promote an unaccepted build.** The original installation examples above describe the historical v0.4.1 baseline. For later versions, consult the corresponding release evidence and use the installed, host-specific startup guard. Do not copy an old source guard over a newer live guard.
 
-For a reusable command-line preflight and independently approved cutover helper, see [Release helper](RELEASE_HELPER.md). The helper is staged and source-tested; its live trust provisioning and cutover rehearsal remain outstanding. It cannot clear a blocked runtime acceptance gate.
+For a reusable command-line preflight and administrator-approved cutover helper, see [Release helper](RELEASE_HELPER.md). The helper is staged and source-tested; its live cutover rehearsal remains outstanding; release signing is deferred until after v1.0. It cannot clear a blocked runtime acceptance gate.
 
 ### Step 1 — Connect and check (no changes)
 
