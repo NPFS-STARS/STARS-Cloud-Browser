@@ -146,6 +146,8 @@ def service_module(monkeypatch, tmp_path):
     sys.modules.pop('browser_control.service', None)
     module = importlib.import_module('browser_control.service')
     module.controller.transfers = TransferStore(tmp_path / 'api')
+    tmp_path.chmod(0o700)
+    monkeypatch.setenv('STARS_BROWSER_PASSKEY_DB', str(tmp_path/'credentials.sqlite3'))
     monkeypatch.setenv('STARS_BROWSER_UI_SECRET', 's' * 48)
     monkeypatch.setenv('STARS_BROWSER_MCP_TOKEN', 'm' * 48)
     monkeypatch.setenv('STARS_BROWSER_ALLOWED_HOST', 'private.ts.net')
