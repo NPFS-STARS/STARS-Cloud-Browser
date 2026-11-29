@@ -339,6 +339,7 @@ async def write_grant(request:Request):
     data=await request.json()
     if not isinstance(data,dict): raise HTTPException(400,"Invalid request")
     async with manual.lock:
+        require_ui(request)
         check_private_viewer(request)
         try: controller.allow_mcp_write(data.get("seconds"))
         except ValueError as exc: raise HTTPException(400,str(exc)) from exc
@@ -358,8 +359,8 @@ async def live_view(request: Request, fps: int = 2):
             while not await request.is_disconnected():
                 started = asyncio.get_running_loop().time()
                 try:
-                    require_ui(request)
                     async with manual.lock:
+                        require_ui(request)
                         manual.check_viewer(request.cookies.get("stars_browser_session", ""))
                         picture = await controller.screenshot("jpeg")
                 except Exception:
@@ -383,6 +384,7 @@ async def file_upload(request: Request, file: UploadFile = File(...)):
         raise HTTPException(413, "File too large")
     try:
         async with manual.lock:
+            require_ui(request)
             check_private_viewer(request)
             return await controller.transfers.upload(file)
     except ValueError as exc:
@@ -392,15 +394,18 @@ async def file_upload(request: Request, file: UploadFile = File(...)):
 @app.get("/api/files", dependencies=[Depends(require_ui)])
 async def file_list(request: Request):
     async with manual.lock:
+        require_ui(request)
         check_private_viewer(request)
         return await controller.transfers.list()
 
 
 @app.get("/api/files/{ident}", dependencies=[Depends(require_ui)])
 async def file_download(ident: str, request: Request):
-    check_private_viewer(request)
     try:
-        rec = await controller.transfers.get(ident, direction="download")
+        async with manual.lock:
+            require_ui(request)
+            check_private_viewer(request)
+            rec = await controller.transfers.get(ident, direction="download")
     except ValueError as exc:
         raise HTTPException(404, "File unavailable") from exc
     return FileResponse(rec.path, filename=rec.name, media_type="application/octet-stream",
@@ -429,6 +434,7 @@ def check_private_viewer(request: Request):
 async def status(request: Request):
     session = request.cookies.get("stars_browser_session", "")
     async with manual.lock:
+        require_ui(request)
         state = manual.status(session)
         if state["privacy_active"] and not state["manual_owned"]:
             return state
@@ -440,7 +446,7 @@ async def manual_control(request: Request):
     if not isinstance(data, dict):
         raise HTTPException(400, "Invalid manual request")
     try:
-        return await manual.change(request.cookies.get("stars_browser_session", ""), data.get("action"), scrub=controller.clear_sensitive_tabs)
+        return await manual.change(request.cookies.get("stars_browser_session", ""), data.get("action"), scrub=controller.clear_sensitive_tabs, authorize=lambda: require_ui(request))
     except PermissionError as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
@@ -469,6 +475,7 @@ async def snapshot(request: Request):
 async def command(cmd:Command, request: Request):
     try:
         async with manual.lock:
+            require_ui(request)
             session = request.cookies.get("stars_browser_session", "")
             check_private_viewer(request)
             if request.headers.get("x-stars-manual") == "1" and not manual.owns(session):
