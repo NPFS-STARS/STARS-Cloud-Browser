@@ -116,7 +116,7 @@ class PasskeyTests(unittest.TestCase):
             options=client.post("/passkeys/register/options",headers=headers)
             self.assertEqual(options.status_code,200,options.text)
             data=client_data("webauthn.create",options.json()["challenge"])
-            authdata=rp_hash+b"\\x45"+(0).to_bytes(4,"big")+bytes(16)+len(cid).to_bytes(2,"big")+cid+cose
+            authdata=rp_hash+bytes([0x45])+(0).to_bytes(4,"big")+bytes(16)+len(cid).to_bytes(2,"big")+cid+cose
             att=cbor2.dumps({"fmt":"none","attStmt":{},"authData":authdata})
             registration={**common,"response":{"clientDataJSON":enc(data),"attestationObject":enc(att),"transports":["internal"]}}
             result=client.post("/passkeys/register/finish",headers=headers,json=registration)
