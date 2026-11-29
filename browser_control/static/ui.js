@@ -294,7 +294,7 @@ $('releaseControl').addEventListener('click', async () => {
   if (manualBusy) return;
   manualBusy = true;
   try {
-    if (privacyActive && !confirm('End private sign-in? All remote tabs will close. Website cookies remain in the shared profile and AI can access them after you resume.')) return;
+    if (privacyActive && !confirm('End private sign-in? All remote tabs and temporary transfers will be cleared. Save wanted files first. Website cookies remain in the shared profile and AI can access them after you resume.')) return;
     await manualAction(privacyActive ? 'secure_release' : 'release');
     privacyActive = false; finishManualUI(); await refresh(); syncLive();
   }
