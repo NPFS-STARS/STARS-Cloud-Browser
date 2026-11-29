@@ -58,7 +58,7 @@ def protected(path, directory=False, private=True):
     need(stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode),
          "Invalid release record type")
 
-def read_plan(path):
+def read_record(path):
     protected(ROOT, True, private=False)
     protected(ROOT/"security", True, private=False)
     protected(APPROVALS, True)
@@ -66,6 +66,11 @@ def read_plan(path):
     protected(path)
     need(path.stat().st_size <= 65536, "Approval plan exceeds size limit")
     plan = json.loads(path.read_text())
+    need(isinstance(plan,dict),"Invalid approval record")
+    return plan
+
+def read_plan(path):
+    plan=read_record(path)
     validate_plan(plan)
     return plan
 
@@ -134,6 +139,105 @@ def preflight(tag, expected):
     print("PASS: image identity, existing health, baseline containment, firewall and Compose.")
     print("This is preflight only, not exact-artifact runtime acceptance.")
     return c
+
+
+def smoke(tag, expected):
+    """Basic offline image diagnostics only; never exercises or approves auth."""
+    preflight(tag, expected)
+    seccomp = ROOT/"security/seccomp_profile.json"
+    protected(seccomp, private=False)
+    candidate = image(tag)
+    need(candidate["Id"] == expected, "Candidate changed before smoke")
+    need(candidate["Config"]["User"] == "10001:10001", "Candidate image user mismatch")
+    need(not candidate["Config"].get("Volumes"), "Unexpected image-declared volumes")
+    # Run the exact local image ID, never a mutable tag. No host profile,
+    # credentials, published ports, bind mounts or live service connection.
+    common = ("docker","run","--rm","--pull=never","--network","none",
+              "--read-only","--user","10001:10001","--cap-drop","ALL",
+              "--security-opt","no-new-privileges:true",
+              "--security-opt","seccomp="+str(seccomp),"--init",
+              "--pids-limit","160","--memory","1200m","--cpus","1.25",
+              "--shm-size","256m","--env","STARS_BROWSER_CHROMIUM_SANDBOX=1",
+              "--env","STARS_BROWSER_RENDER_MODE=headless",
+              "--env","STARS_BROWSER_UNATTENDED_AI=0",
+              "--tmpfs","/tmp:size=192m,mode=1777,nosuid,nodev",
+              "--tmpfs","/data/profile:size=128m,uid=10001,gid=10001,mode=0700,nosuid,nodev",
+              "--tmpfs","/home/browser/.cache:size=64m,uid=10001,gid=10001,mode=0700,nosuid,nodev")
+    # Basic diagnostics have no service or MCP authentication interaction.
+    run(*common,"--entrypoint","python",expected,"-m","pip","check",timeout=90)
+    version=run(*common,"--entrypoint","/usr/bin/chromium",expected,"--version",timeout=90)
+    need("Chromium" in version,"Unexpected browser version output")
+    result=run(*common,"--entrypoint","python",expected,"-m","browser_control.diag",timeout=90)
+    need("STARS_BROWSER_CHROMIUM_SMOKE_OK" in result.splitlines(),"Browser smoke did not report success")
+    need(image(tag)["Id"]==expected,"Candidate tag changed during smoke")
+    print("PASS: installed dependencies, Chromium version, offline sandbox startup and JPEG capture.")
+    print("NOT RUN: full runtime security acceptance, private-session/MCP authorization and restart tests.")
+    print("NOT APPROVED: smoke does not clear the independent runtime gate.")
+
+def gate_report(p):
+    """Read-only structured explanation; missing or blocked gates never pass."""
+    gates=p.get("gates",{})
+    need(isinstance(gates,dict),"Invalid gate record")
+    return {key: ("passed" if gates.get(key)=="passed" else
+                  gates.get(key) if gates.get(key) in ("failed","blocked","not_run") else
+                  "missing") for key in REQUIRED}
+
+def status(path):
+    """Read a protected draft without requiring it to be approved."""
+    p=read_record(path)
+    report=gate_report(p)
+    for name,value in report.items():
+        print(f"{name}: {value}")
+    try:
+        validate_plan(p)
+    except Stop as exc:
+        print("NOT READY: "+str(exc))
+        return False
+    print("Plan fields complete; live preflight, checkpoint verification and confirmation still required.")
+    return True
+
+def config_checkpoint(tag, expected, change_id):
+    """Create a config-only checkpoint; never copy live browser/auth contents."""
+    need(re.fullmatch(r"[A-Za-z0-9_-]{1,80}",change_id),"Invalid checkpoint ID")
+    c=preflight(tag,expected)
+    protected(ROOT,True,private=False)
+    protected(ROOT/"security",True,private=False)
+    backups=ROOT/"backups"
+    protected(backups,True)
+    files={"compose.yaml":ROOT/"compose.yaml",
+           "startup_guard.py":ROOT/"security/startup_guard.py",
+           "seccomp_profile.json":ROOT/"security/seccomp_profile.json"}
+    for source in files.values():
+        protected(source,private=False)
+    folder=backups/change_id
+    # mkdir is exclusive; do not overwrite a previous recovery point.
+    folder.mkdir(mode=0o700)
+    record={"image":c["Image"],"candidate_image":expected,
+            "created_at":dt.datetime.now(dt.timezone.utc).isoformat(),
+            "kind":"configuration-only","files":{}}
+    for name,source in files.items():
+        before=digest(source)
+        target=folder/name
+        fd=os.open(target,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+        with os.fdopen(fd,"wb") as out,source.open("rb") as src:
+            shutil.copyfileobj(src,out)
+            out.flush()
+            os.fsync(out.fileno())
+        need(digest(target)==before==digest(source),"Configuration changed while copying")
+        record["files"][name]=before
+    fd=os.open(folder/"config-checkpoint.json",os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,"w") as out:
+        json.dump(record,out,indent=2)
+        out.flush()
+        os.fsync(out.fileno())
+    for directory in (folder,backups):
+        fd=os.open(directory,os.O_DIRECTORY)
+        try: os.fsync(fd)
+        finally: os.close(fd)
+    print("PASS: protected configuration checkpoint "+change_id)
+    print("INCOMPLETE: consistent auth/profile/source backups and restore verification still required.")
+    print("This checkpoint is not eligible for cutover until the full recovery manifest is independently verified.")
+
 
 def replace_once(text, old, new):
     need(text.count(old)==1,"Expected exactly one version pin")
@@ -249,11 +353,18 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     subs=parser.add_subparsers(dest="mode",required=True)
     t=subs.add_parser("test"); t.add_argument("--tag",required=True); t.add_argument("--image-id",required=True)
+    s=subs.add_parser("smoke"); s.add_argument("--tag",required=True); s.add_argument("--image-id",required=True)
+    p=subs.add_parser("status"); p.add_argument("--plan",type=Path,required=True)
+    b=subs.add_parser("checkpoint-config"); b.add_argument("--tag",required=True); b.add_argument("--image-id",required=True); b.add_argument("--change-id",required=True)
     c=subs.add_parser("cutover"); c.add_argument("--plan",type=Path,required=True)
     a=parser.parse_args()
     try:
         need(os.geteuid()==0,"Run through authorized root administration")
         if a.mode=="test": preflight(a.tag,a.image_id)
+        elif a.mode=="smoke": smoke(a.tag,a.image_id)
+        elif a.mode=="status":
+            if not status(a.plan): raise SystemExit(2)
+        elif a.mode=="checkpoint-config": config_checkpoint(a.tag,a.image_id,a.change_id)
         else: cutover(a.plan)
     except (Stop,OSError,ValueError,KeyError,TypeError) as exc:
         print("STOP: "+(str(exc) if isinstance(exc,Stop) else type(exc).__name__))
