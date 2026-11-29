@@ -52,7 +52,7 @@ def check_origin(request):
 @contextmanager
 def db():
     path = Path(os.environ.get("STARS_BROWSER_PASSKEY_DB", "/data/passkeys/credentials.sqlite3"))
-    if not path.parent.is_dir() or path.parent.is_symlink():
+    if not path.parent.is_dir() or path.parent.is_symlink() or path.parent.stat().st_uid != os.getuid() or path.parent.stat().st_mode & 0o077:
         raise RuntimeError("Passkey store unavailable")
     fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     os.close(fd)
@@ -62,6 +62,7 @@ def db():
     try:
         conn.execute("PRAGMA synchronous=FULL")
         conn.execute("CREATE TABLE IF NOT EXISTS credentials (id BLOB PRIMARY KEY, public_key BLOB NOT NULL, counter INTEGER NOT NULL, tag TEXT UNIQUE NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS used_recovery (digest TEXT PRIMARY KEY, expiry INTEGER NOT NULL)")
         conn.commit()
         with conn:
             yield conn
@@ -73,6 +74,7 @@ def active_tag(tag):
         with db() as conn:
             return conn.execute("SELECT 1 FROM credentials WHERE tag=?", (tag,)).fetchone() is not None
     except (OSError, sqlite3.Error, RuntimeError):
+        log.error("Passkey store unavailable during session verification")
         return False
 
 def binding(session):
@@ -87,12 +89,30 @@ def set_recovery_cookie(response, session):
 
 def require_recovery(request):
     require_ui(request)
+    session = request.cookies.get("stars_browser_session", "")
+    if "." in session:
+        reject(403, "Manual recovery sign-in required")
     try:
         stamp, sig = request.cookies.get(RECOVERY, "").split(":", 1)
         if not (time.time() < int(stamp) <= time.time() + 301 and hmac.compare_digest(sig, recovery_signature(stamp, request.cookies.get("stars_browser_session", "")))):
             raise ValueError
     except ValueError:
         reject(403, "Fresh manual recovery sign-in required")
+    digest = binding(session)
+    with db() as conn:
+        if conn.execute("SELECT 1 FROM used_recovery WHERE digest=?", (digest,)).fetchone():
+            reject(409, "Recovery authorization already consumed")
+    return digest, int(stamp)
+
+def consume_recovery(conn, recovery):
+    digest, expiry = recovery
+    conn.execute("DELETE FROM used_recovery WHERE expiry <= ?", (int(time.time()),))
+    if expiry <= time.time():
+        reject(403, "Recovery authorization expired")
+    try:
+        conn.execute("INSERT INTO used_recovery VALUES (?,?)", (digest, expiry))
+    except sqlite3.IntegrityError:
+        reject(409, "Recovery authorization already consumed")
 
 def start(kind, opts, request):
     now = time.monotonic()
@@ -118,6 +138,11 @@ def consume(kind, request):
     if actual != kind or (kind == "register" and session != binding(request.cookies.get("stars_browser_session", ""))):
         reject(403, "Challenge scope mismatch")
     return challenge
+
+def reject_cross_origin(obj):
+    client = json.loads(base64url_to_bytes(obj["response"]["clientDataJSON"]))
+    if client.get("crossOrigin", False) is not False or "topOrigin" in client:
+        raise ValueError("Cross-origin ceremony")
 
 async def payload(request):
     raw = bytearray()
@@ -162,17 +187,19 @@ async def reg_options(request: Request):
 @router.post("/passkeys/register/finish")
 async def reg_finish(request: Request):
     check_origin(request)
-    require_recovery(request)
-    challenge = consume("register", request)
     obj = await payload(request)
+    recovery = require_recovery(request)
+    challenge = consume("register", request)
     expected, rp = origin()
     try:
+        reject_cross_origin(obj)
         result = verify_registration_response(credential=obj, expected_challenge=challenge, expected_rp_id=rp,
             expected_origin=expected, require_user_verification=True)
     except Exception:
         reject(401, "Registration verification failed")
     with db() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        consume_recovery(conn, recovery)
         if conn.execute("SELECT COUNT(*) FROM credentials").fetchone()[0] >= 16:
             reject(409, "Credential limit reached")
         try:
@@ -198,8 +225,8 @@ async def login_options(request: Request):
 @router.post("/passkeys/login/finish")
 async def login_finish(request: Request):
     check_origin(request)
-    challenge = consume("login", request)
     obj = await payload(request)
+    challenge = consume("login", request)
     expected, rp = origin()
     try:
         cid = base64url_to_bytes(obj["rawId"])
@@ -211,6 +238,7 @@ async def login_finish(request: Request):
         if row is None:
             reject(401, "Unknown or revoked credential")
         try:
+            reject_cross_origin(obj)
             result = verify_authentication_response(credential=obj, expected_challenge=challenge,
                 expected_rp_id=rp, expected_origin=expected, credential_public_key=row[0],
                 credential_current_sign_count=row[1], require_user_verification=True)
@@ -228,8 +256,10 @@ async def login_finish(request: Request):
 @router.post("/passkeys/revoke")
 async def revoke(request: Request):
     check_origin(request)
-    require_recovery(request)
+    recovery = require_recovery(request)
     with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        consume_recovery(conn, recovery)
         conn.execute("DELETE FROM credentials")
     pending.clear()
     response = JSONResponse({"ok": True}, headers=HEADERS)
