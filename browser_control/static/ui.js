@@ -46,9 +46,11 @@ async function refresh() {
     tabs.value = String(data.tab);
     $('viewport').textContent = data.view_mode === 'compact' ? 'Compact' : 'Desktop';
     const remaining = Math.max(0, Number(data.mcp_grant_remaining) || 0);
-    document.documentElement.dataset.aiGrant = remaining > 0 ? 'active' : 'locked';
-    $('grantStatus').textContent = remaining > 0 ? ('Enabled · ' + Math.ceil(remaining / 60) + ' min remaining') : 'Locked · permission required';
-    $('aiPill').textContent = remaining > 0 ? 'AI enabled' : 'AI locked';
+    const unattended = data.mcp_unattended === true;
+    document.documentElement.dataset.aiGrant = unattended || remaining > 0 ? 'active' : 'locked';
+    $('grantStatus').textContent = unattended ? 'Unattended · until revoked' : remaining > 0 ? ('Enabled · ' + Math.ceil(remaining / 60) + ' min remaining') : 'Locked · permission required';
+    $('aiPill').textContent = unattended ? 'AI unattended' : remaining > 0 ? 'AI enabled' : 'AI locked';
+    $('resumeUnattended').hidden = !data.mcp_unattended_configured || unattended;
     showStatus(`${data.title || 'New tab'} · ${data.url}`);
     if (!liveConnected) {
       // Keep fallback images on the same authenticated origin. Blob URLs are
@@ -195,6 +197,9 @@ async function grant(seconds) {
 }
 $('grant').addEventListener('click', () => grant(Number($('grantLength').value)));
 $('revoke').addEventListener('click', () => grant(0));
+$('resumeUnattended').addEventListener('click', () => {
+  if (confirm('Resume unattended access for the separately authenticated AI browser connection until revoked?')) grant(-1);
+});
 function openPanel(id) {
   const panel = $(id);
   panel.open = true;
