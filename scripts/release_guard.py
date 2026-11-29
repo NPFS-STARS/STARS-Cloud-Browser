@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Reference-host release helper. No acceptance test or approval is manufactured here.
 
-Use test for non-mutating preflight, smoke for basic offline runtime diagnostics,
+Use doctor for a read-only inventory and readiness report, test for preflight,
+smoke for basic offline runtime diagnostics,
 status for gate reporting and checkpoint-config for a configuration-only backup.
 Cutover is for independently accepted
 artifacts only, under a root-protected administrator-approved maintenance plan.
@@ -52,8 +53,12 @@ def run(*args, timeout=60):
     try:
         return subprocess.run(args, cwd=ROOT, check=True, capture_output=True,
                               text=True, timeout=timeout, env=SAFE_ENV).stdout
-    except (OSError, subprocess.SubprocessError):
-        raise Stop("Command failed: " + " ".join(args[:2])) from None
+    except subprocess.TimeoutExpired:
+        raise Stop("Timed out: " + " ".join(args[:2])) from None
+    except subprocess.CalledProcessError as exc:
+        raise Stop("Command failed (exit "+str(exc.returncode)+"): " + " ".join(args[:2])) from None
+    except OSError:
+        raise Stop("Could not start: " + " ".join(args[:2])) from None
 
 def digest(path):
     h=hashlib.sha256()
@@ -181,20 +186,60 @@ def verify_baseline(c):
          "Unexpected Compose project ownership")
 
 
+def check_step(label, fn):
+    start=time.monotonic()
+    try:
+        result=fn()
+    except (Stop,OSError,ValueError,KeyError,TypeError) as exc:
+        print("FAIL: "+label+" — "+(str(exc) if isinstance(exc,Stop) else type(exc).__name__),flush=True)
+        raise
+    print("PASS: "+label+" ("+format(time.monotonic()-start,".2f")+"s)",flush=True)
+    return result
+
 def preflight(tag, expected):
     need(TAG.fullmatch(tag) and DIGEST.fullmatch(expected), "Invalid candidate reference")
-    need(image(tag)["Id"] == expected, "Candidate digest mismatch")
-    c = container()
-    need(c["State"]["Running"] and c["State"]["Health"]["Status"]=="healthy" and healthy(),
-         "Existing browser is not healthy")
-    verify_baseline(c)
-    need(shutil.disk_usage(ROOT).free >= 2*1024**3,"Less than 2 GiB free")
-    run("python3","security/firewall.py","--check")
-    run("docker","compose","config","--quiet")
+    check_step("Candidate image identity",lambda:need(image(tag)["Id"]==expected,"Candidate digest mismatch"))
+    c=check_step("Current container inspection",container)
+    check_step("Current browser health",lambda:need(c["State"]["Running"] and c["State"]["Health"]["Status"]=="healthy" and healthy(),"Existing browser is not healthy"))
+    check_step("Container containment",lambda:verify_baseline(c))
+    free=shutil.disk_usage(ROOT).free
+    check_step("Free disk ("+format(free/1024**3,".1f")+" GiB)",lambda:need(free>=2*1024**3,"Less than 2 GiB free"))
+    check_step("Firewall policy",lambda:run("python3","security/firewall.py","--check"))
+    check_step("Compose configuration",lambda:run("docker","compose","config","--quiet"))
     print("PASS: image identity, existing health, baseline containment, firewall and Compose.")
     print("This is preflight only, not exact-artifact runtime acceptance.")
     return c
 
+
+def doctor():
+    """Small, safe inventory; never chooses an image or approves a release."""
+    print("STARS Cloud Browser — release readiness",flush=True)
+    print("Mode: read-only; no service changes.",flush=True)
+    c=container()
+    current=c["Config"].get("Image","")
+    current_id=c["Image"]
+    need(TAG.fullmatch(current) and DIGEST.fullmatch(current_id),"Unexpected current image reference")
+    print("Installed: "+current)
+    print("Image ID: "+current_id)
+    print("Container: "+("running" if c["State"]["Running"] else "stopped"))
+    print("Free disk: "+format(shutil.disk_usage(ROOT).free/1024**3,".1f")+" GiB")
+    rows=run("docker","image","ls","--no-trunc","--format","{{.Repository}}:{{.Tag}} {{.ID}}","stars-cloud-browser")
+    print("Local release images (inventory only):")
+    seen=set()
+    for line in rows.splitlines():
+        fields=line.split()
+        if len(fields)==2 and TAG.fullmatch(fields[0]) and DIGEST.fullmatch(fields[1]) and tuple(fields) not in seen:
+            seen.add(tuple(fields))
+            print("  "+fields[0]+"  "+fields[1])
+    if not seen: print("  No matching tagged images.")
+    if os.path.lexists(pending_path()):
+        print("BLOCKED: unresolved cutover journal; inspect with journal.")
+        return False
+    if not APPROVALS.exists():
+        print("Approval directory not yet provisioned.")
+    print("Next: compare a candidate ID to the reviewed release manifest, then run test.")
+    print("Full runtime acceptance and administrator approval are separate requirements.")
+    return True
 
 def smoke(tag, expected):
     """Basic offline image diagnostics only; never exercises or approves auth."""
@@ -481,14 +526,15 @@ def cutover(path):
     finally: os.close(lockfd)
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__)
+    parser=argparse.ArgumentParser(description=__doc__,epilog="Start with doctor. Use test for a dry run; no mode skips full runtime acceptance.")
     subs=parser.add_subparsers(dest="mode",required=True)
-    t=subs.add_parser("test"); t.add_argument("--tag",required=True); t.add_argument("--image-id",required=True)
-    s=subs.add_parser("smoke"); s.add_argument("--tag",required=True); s.add_argument("--image-id",required=True)
-    p=subs.add_parser("status"); p.add_argument("--plan",type=Path,required=True)
-    b=subs.add_parser("checkpoint-config"); b.add_argument("--tag",required=True); b.add_argument("--image-id",required=True); b.add_argument("--change-id",required=True)
-    subs.add_parser("journal")
-    c=subs.add_parser("cutover"); c.add_argument("--plan",type=Path,required=True)
+    subs.add_parser("doctor",help="Read-only release inventory and next steps")
+    t=subs.add_parser("test",help="Non-destructive dry run"); t.add_argument("--tag",required=True); t.add_argument("--image-id",required=True)
+    s=subs.add_parser("smoke",help="Basic isolated browser diagnostics (not full acceptance)"); s.add_argument("--tag",required=True); s.add_argument("--image-id",required=True)
+    p=subs.add_parser("status",help="Show outstanding release gates in a protected plan"); p.add_argument("--plan",type=Path,required=True)
+    b=subs.add_parser("checkpoint-config",help="Create configuration-only backup"); b.add_argument("--tag",required=True); b.add_argument("--image-id",required=True); b.add_argument("--change-id",required=True)
+    subs.add_parser("journal",help="Inspect unresolved maintenance record")
+    c=subs.add_parser("cutover",help="Deploy independently accepted release with administrator approval"); c.add_argument("--plan",type=Path,required=True)
     a=parser.parse_args()
     def interrupted(signum,frame):
         raise Stop("Interrupted; inspect pending journal before recovery")
@@ -496,7 +542,9 @@ def main():
     signal.signal(signal.SIGHUP,interrupted)
     try:
         need(os.geteuid()==0,"Run through authorized root administration")
-        if a.mode=="test": preflight(a.tag,a.image_id)
+        if a.mode=="doctor":
+            if not doctor(): raise SystemExit(2)
+        elif a.mode=="test": preflight(a.tag,a.image_id)
         elif a.mode=="smoke": smoke(a.tag,a.image_id)
         elif a.mode=="status":
             if not status(a.plan): raise SystemExit(2)
