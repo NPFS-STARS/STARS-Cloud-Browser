@@ -3,7 +3,7 @@
 name: stars-cloud-browser-ai-stage
 services:
   browser:
-    image: stars-cloud-browser:0.7.0-rc1-local
+    image: stars-cloud-browser:0.7.0-rc2-local
     init: true
     restart: "no"
     user: "10001:10001"
