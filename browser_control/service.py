@@ -17,6 +17,8 @@ from .security import check_configuration, issue_session, require_ui, require_mc
 from .pairing import pairing, LIFETIME_SECONDS
 from .passkeys import router as passkey_router, set_recovery_cookie
 from . import ai_policy
+from .manual_control import ManualControl
+manual = ManualControl()
 
 controller = BrowserController()
 STATIC = Path(__file__).parent / "static"
@@ -45,7 +47,7 @@ async def perform(cmd: Command) -> dict:
     if cmd.op == "press" and cmd.key:
         return {"url":await controller.press(cmd.key)}
     if cmd.op == "scroll" and cmd.dy is not None:
-        return {"url":await controller.scroll(cmd.dy)}
+        return {"url":await controller.scroll(cmd.dy, cmd.x, cmd.y)}
     if cmd.op in ("back", "forward", "reload"):
         return {"url":await controller.history(cmd.op)}
     if cmd.op == "viewport" and cmd.mode:
@@ -69,19 +71,22 @@ def build_mcp():
     @mcp.tool()
     async def browser_status() -> dict:
         """List browser tabs and the active URL/title."""
-        return await controller.status()
+        return {**await controller.status(), **manual.status()}
 
     @mcp.tool()
+    @manual.mcp_mutation
     async def browser_navigate(url: str) -> dict:
         """Navigate the active tab to a public HTTP(S) URL."""
         return await perform(Command(op="navigate",url=url))
 
     @mcp.tool()
+    @manual.mcp_mutation
     async def browser_history(operation: str) -> dict:
         """Go back, forward or reload the active tab."""
         return await perform(Command(op=operation))
 
     @mcp.tool()
+    @manual.mcp_mutation
     async def browser_viewport(mode: str) -> dict:
         """Set a desktop (1280x800) or compact (390x844) responsive viewport."""
         return await perform(Command(op="viewport", mode=mode))
@@ -97,29 +102,34 @@ def build_mcp():
         return await controller.elements()
 
     @mcp.tool()
+    @manual.mcp_mutation
     async def browser_click(selector: str) -> dict:
         """Click an element using its CSS selector. Requires appropriate user authorization for consequential website actions."""
         controller.require_mcp_write()
         return await perform(Command(op="click",selector=selector))
 
     @mcp.tool()
+    @manual.mcp_mutation
     async def browser_type(text: str, selector: str | None = None) -> dict:
         """Type into the focused element or fill a CSS selector."""
         controller.require_mcp_write()
         return await perform(Command(op="type",text=text,selector=selector))
 
     @mcp.tool()
+    @manual.mcp_mutation
     async def browser_press(key: str) -> dict:
         """Press one permitted browser key."""
         controller.require_mcp_write()
         return await perform(Command(op="press",key=key))
 
     @mcp.tool()
+    @manual.mcp_mutation
     async def browser_scroll(dy: int) -> dict:
         """Scroll active viewport up or down by a bounded number of pixels."""
         return await perform(Command(op="scroll",dy=dy))
 
     @mcp.tool()
+    @manual.mcp_mutation
     async def browser_tabs(operation: str="list", index: int | None=None) -> dict:
         """List, create, select, or close browser tabs; at most five tabs."""
         if operation == "list": return await controller.status()
@@ -134,30 +144,35 @@ def build_mcp():
         return await controller.transfers.list()
 
     @mcp.tool()
+    @manual.mcp_mutation
     async def browser_attach_file(file_id: str, selector: str = "input[type=file]") -> dict:
         """Attach a staged file to a website file input; needs AI-control grant."""
         controller.require_mcp_write()
         return await perform(Command(op="attach_file",file_id=file_id,selector=selector))
 
     @mcp.tool()
+    @manual.mcp_mutation
     async def browser_upload_small(filename: str, data_base64: str) -> dict:
         """Stage a small (max 256 KiB) base64 file for website upload; needs grant."""
         controller.require_mcp_write()
         return await controller.transfers.upload_bytes(filename, data_base64)
 
     @mcp.tool()
+    @manual.mcp_mutation
     async def browser_upload_begin(filename: str) -> dict:
         """Begin a file transfer up to 16 MiB; append in <=256 KiB chunks."""
         controller.require_mcp_write()
         return await controller.transfers.begin_upload(filename)
 
     @mcp.tool()
+    @manual.mcp_mutation
     async def browser_upload_append(file_id: str, offset: int, data_base64: str) -> dict:
         """Append a bounded, position-checked base64 chunk to an active upload."""
         controller.require_mcp_write()
         return await controller.transfers.append_upload(file_id, offset, data_base64)
 
     @mcp.tool()
+    @manual.mcp_mutation
     async def browser_upload_finish(file_id: str) -> dict:
         """Finish a staged upload before attaching it to the website."""
         controller.require_mcp_write()
@@ -170,6 +185,7 @@ def build_mcp():
         return await controller.transfers.read_chunk(file_id, offset)
 
     @mcp.tool()
+    @manual.mcp_mutation
     async def browser_remove_file(file_id: str) -> dict:
         """Remove a temporary transfer from the browser, with explicit AI-control grant."""
         controller.require_mcp_write()
@@ -384,8 +400,20 @@ async def file_delete(ident: str):
 
 
 @app.get("/api/status",dependencies=[Depends(require_ui)])
-async def status():
-    return await controller.status()
+async def status(request: Request):
+    return {**await controller.status(), **manual.status(request.cookies.get("stars_browser_session", ""))}
+
+@app.post("/api/manual", dependencies=[Depends(require_ui)])
+async def manual_control(request: Request):
+    data = await request.json()
+    if not isinstance(data, dict):
+        raise HTTPException(400, "Invalid manual request")
+    try:
+        return await manual.change(request.cookies.get("stars_browser_session", ""), data.get("action"))
+    except PermissionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 @app.get("/api/screenshot",dependencies=[Depends(require_ui)])
 async def screenshot(format: str = "jpeg"):
@@ -401,8 +429,11 @@ async def snapshot():
                     headers={"Cache-Control":"private, no-store"})
 
 @app.post("/api/command",dependencies=[Depends(require_ui)])
-async def command(cmd:Command):
+async def command(cmd:Command, request: Request):
     try:
-        return await perform(cmd)
+        async with manual.lock:
+            if manual.active() and not manual.owns(request.cookies.get("stars_browser_session", "")):
+                raise HTTPException(409, "Another viewer holds manual control")
+            return await perform(cmd)
     except (ValueError,TimeoutError) as exc:
         raise HTTPException(status_code=400,detail=str(exc)) from exc
