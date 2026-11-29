@@ -180,6 +180,9 @@ async def test_service_upload_download_auth_and_file_scope(service_module):
 async def test_stream_emits_repeated_jpeg_frames_and_releases_gate(service_module):
     calls = 0
     class Request:
+        from browser_control.security import issue_session
+        cookies = {'stars_browser_session': issue_session('s' * 48)}
+        method = 'GET'
         async def is_disconnected(self):
             nonlocal calls
             calls += 1
