@@ -2,7 +2,8 @@
 """Reference-host release helper. No acceptance test or approval is manufactured here.
 
 Use doctor for a read-only inventory and readiness report, test for preflight,
-smoke for basic offline runtime diagnostics,
+smoke for basic offline runtime diagnostics, accept for isolated exact-image integration,
+upgrade for the guided gated workflow,
 status for gate reporting and checkpoint-config for a configuration-only backup.
 Cutover is for independently accepted
 artifacts only, under a root-protected administrator-approved maintenance plan.
@@ -289,6 +290,213 @@ def smoke(tag, expected):
     print("NOT RUN: full runtime security acceptance, private-session/MCP authorization and restart tests.")
     print("NOT APPROVED: smoke does not clear the independent runtime gate.")
 
+
+# This program executes INSIDE the exact candidate, with only disposable
+# secrets, loopback networking and tmpfs storage. No host files are mounted.
+RUNTIME_PROBE = r'''
+import asyncio, contextlib, os, secrets, signal, subprocess, sys, time
+import httpx
+from mcp import ClientSession
+from mcp.client.streamable_http import streamablehttp_client
+from browser_control.security import issue_session
+
+HOST = "browser-acceptance.invalid"
+BASE = "http://127.0.0.1:8811"
+UI = secrets.token_urlsafe(48)
+TOKEN = secrets.token_urlsafe(48)
+os.environ.update(STARS_BROWSER_UI_SECRET=UI, STARS_BROWSER_MCP_TOKEN=TOKEN,
+                  STARS_BROWSER_ALLOWED_HOST=HOST,
+                  STARS_BROWSER_PROFILE="/data/profile",
+                  STARS_BROWSER_PASSKEY_DB="/data/passkeys/credentials.sqlite3")
+ARGS = {
+    "browser_status": {}, "browser_snapshot": {}, "browser_elements": {},
+    "browser_files": {}, "browser_screenshot": {},
+    "browser_navigate": {"url":"https://example.com"},
+    "browser_history":{"operation":"reload"}, "browser_viewport":{"mode":"compact"},
+    "browser_click":{"selector":"body"}, "browser_type":{"text":"fixture"},
+    "browser_press":{"key":"Escape"}, "browser_scroll":{"dy":1},
+    "browser_tabs":{"operation":"list"},
+    "browser_attach_file":{"file_id":"fixture"},
+    "browser_upload_small":{"filename":"fixture.txt","data_base64":"YQ=="},
+    "browser_upload_begin":{"filename":"fixture.txt"},
+    "browser_upload_append":{"file_id":"fixture","offset":0,"data_base64":"YQ=="},
+    "browser_upload_finish":{"file_id":"fixture"},
+    "browser_download_chunk":{"file_id":"fixture"},
+    "browser_remove_file":{"file_id":"fixture"}
+}
+def need(condition, label):
+    if not condition:
+        raise RuntimeError(label)
+
+def start():
+    return subprocess.Popen([sys.executable,"-m","browser_control.entrypoint"],
+                            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                            start_new_session=True)
+
+def stop(proc):
+    if proc.poll() is None:
+        proc.terminate()
+        try: proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid,signal.SIGKILL)
+            proc.wait(timeout=5)
+    # Xvfb's wrapper can exit while children are still alive.
+    try: os.killpg(proc.pid,signal.SIGTERM)
+    except ProcessLookupError: pass
+
+async def ready(client, proc):
+    for _ in range(90):
+        need(proc.poll() is None,"service exited")
+        try:
+            r=await client.get("/healthz")
+            if r.status_code==200 and r.json().get("ready") is True: return
+        except httpx.HTTPError: pass
+        await asyncio.sleep(1)
+    raise RuntimeError("candidate startup timeout")
+
+async def login(client):
+    r=await client.post("/login",data={"token":UI})
+    need(r.status_code==303,"synthetic login")
+    cookie=r.cookies.get("stars_browser_session")
+    need(bool(cookie),"session cookie absent")
+    header="; ".join(r.headers.get_list("set-cookie")).lower()
+    need(all(x in header for x in ("secure","httponly","samesite=strict")),"cookie attributes")
+    return {"Cookie":"stars_browser_session="+cookie,
+            "Origin":"https://"+HOST,"X-Stars-Browser-UI":"1"}
+
+async def mcp_check(private):
+    async with streamablehttp_client(BASE+"/mcp/mcp",
+                                   headers={"Authorization":"Bearer "+TOKEN}) as (r,w,_):
+        async with ClientSession(r,w) as session:
+            await session.initialize()
+            tools=(await session.list_tools()).tools
+            need({t.name for t in tools}==set(ARGS),"MCP tool inventory changed; update reviewed coverage")
+            if private:
+                for name,args in ARGS.items():
+                    result=await session.call_tool(name,args)
+                    need(result.isError and "Human-only privacy mode" in str(result.content),
+                         "missing privacy denial: "+name)
+            else:
+                result=await session.call_tool("browser_status",{})
+                need(not result.isError,"authorized MCP status failed")
+
+async def main():
+    proc=start()
+    try:
+        async with httpx.AsyncClient(base_url=BASE,headers={"Host":HOST},timeout=10,
+                                     follow_redirects=False,trust_env=False) as c:
+            await ready(c,proc)
+            need((await c.get("/api/status")).status_code==401,"anonymous viewer accepted")
+            need((await c.get("/healthz",headers={"Host":"wrong.invalid"})).status_code==421,"wrong host accepted")
+            need((await c.post("/login",data={"token":"incorrect"})).status_code==401,"wrong secret accepted")
+            need((await c.post("/mcp/mcp",json={})).status_code==401,"anonymous MCP accepted")
+            need((await c.post("/mcp/mcp",headers={"Authorization":"Bearer incorrect"},json={})).status_code==401,"wrong MCP token accepted")
+            a=await login(c)
+            b=await login(c)
+            need(a["Cookie"]!=b["Cookie"],"sessions not distinct")
+            need((await c.post("/mcp/mcp",headers=a,json={})).status_code==401,"viewer cookie accepted as MCP")
+            expired={"Cookie":"stars_browser_session="+issue_session(UI,ttl=-1)}
+            need((await c.get("/api/status",headers=expired)).status_code==401,"expired session accepted")
+            need((await c.post("/api/manual",headers={**a,"Origin":"https://wrong.invalid"},
+                               json={"action":"secure_take"})).status_code==403,"cross-origin write accepted")
+            need((await c.post("/api/manual",headers={"Cookie":a["Cookie"]},
+                               json={"action":"secure_take"})).status_code==403,"missing CSRF accepted")
+            await mcp_check(False)
+            r=await c.post("/api/manual",headers=a,json={"action":"secure_take"})
+            need(r.status_code==200 and r.json().get("privacy_active") is True,"privacy latch not engaged")
+            need((await c.post("/api/manual",headers=b,json={"action":"secure_take"})).status_code==409,"second viewer stole lease")
+            need((await c.get("/api/screenshot",headers=b)).status_code==409,"second viewer obtained screenshot")
+            need((await c.get("/api/snapshot",headers=b)).status_code==409,"second viewer obtained snapshot")
+            r=await c.get("/api/status",headers=b)
+            need(r.status_code==200 and r.json().get("privacy_active") is True and "tabs" not in r.json(),
+                 "private status not redacted")
+            picture=await c.get("/api/screenshot",headers=a)
+            need(picture.status_code==200 and picture.content.startswith(bytes.fromhex("ffd8")),"owner JPEG capture")
+            need((await c.post("/api/command",headers=a,json={"op":"tab_new"})).status_code==409,
+                 "unmarked private input accepted")
+            need((await c.post("/api/command",headers={**a,"X-Stars-Manual":"1"},
+                               json={"op":"tab_new"})).status_code==200,"owner manual command failed")
+            await mcp_check(True)
+            # Restart the actual service process, keeping only synthetic tmpfs state.
+            # This is NOT a container/host cold boot or a production restore.
+            stop(proc)
+            proc=start()
+            await ready(c,proc)
+            await mcp_check(True)
+            r=await c.get("/api/status",headers=a)
+            need(r.status_code==200 and r.json().get("privacy_active") is True and
+                 r.json().get("manual_owned") is False,"privacy did not survive service restart")
+            r=await c.post("/api/manual",headers=a,json={"action":"secure_take"})
+            need(r.status_code==200,"secure reacquisition failed")
+            r=await c.post("/api/manual",headers=a,json={"action":"secure_release"})
+            need(r.status_code==200 and r.json().get("privacy_active") is False,"secure release failed")
+            await mcp_check(False)
+        print("STARS_RUNTIME_PROBE_OK")
+    finally:
+        stop(proc)
+
+asyncio.run(asyncio.wait_for(main(),timeout=240))
+'''
+
+def runtime_acceptance(tag, expected):
+    """Exact artifact integration probes, not independent release approval."""
+    preflight(tag,expected)
+    seccomp=ROOT/"security/seccomp_profile.json"
+    guard=ROOT/"security/startup_guard.py"
+    protected(seccomp,private=False)
+    protected(guard,private=False)
+    pins=re.findall(r"(?m)^SECCOMP = '([0-9a-f]{64})'$",guard.read_text())
+    need(len(pins)==1 and digest(seccomp)==pins[0],"Seccomp does not match installed guard")
+    candidate=image(tag)
+    need(candidate["Id"]==expected,"Candidate changed")
+    need(candidate["Config"]["User"]=="10001:10001" and not candidate["Config"].get("Volumes"),
+         "Unsafe candidate image metadata")
+    for mode in ("headless","graphical"):
+        name="stars-browser-accept-"+uuid.uuid4().hex
+        cmd=("docker","run","--rm","--pull=never","--network","none","--read-only",
+             "--user","10001:10001","--cap-drop","ALL","--security-opt","no-new-privileges:true",
+             "--security-opt","seccomp="+str(seccomp),"--init","--pids-limit","160",
+             "--memory","1200m","--cpus","1.25","--shm-size","256m",
+             "--env","STARS_BROWSER_CHROMIUM_SANDBOX=1","--env","STARS_BROWSER_RENDER_MODE="+mode,
+             "--env","STARS_BROWSER_UNATTENDED_AI=0","--env","STARS_BROWSER_PROFILE_ROLE=shared",
+             "--tmpfs","/tmp:size=192m,mode=1777,nosuid,nodev",
+             "--tmpfs","/data/profile:size=128m,uid=10001,gid=10001,mode=0700,nosuid,nodev",
+             "--tmpfs","/data/passkeys:size=16m,uid=10001,gid=10001,mode=0700,nosuid,nodev",
+             "--tmpfs","/home/browser/.cache:size=64m,uid=10001,gid=10001,mode=0700,nosuid,nodev",
+             "--name",name,"--entrypoint","python",expected,"-c",RUNTIME_PROBE)
+        print("Testing exact image, "+mode+" mode (isolated)...",flush=True)
+        try:
+            result=run(*cmd,timeout=300)
+            need("STARS_RUNTIME_PROBE_OK" in result.splitlines(),"Runtime probe did not report success")
+        except BaseException:
+            try: run("docker","rm","-f",name,timeout=20)
+            except Stop: print("Probe cleanup not confirmed: "+name)
+            raise
+        print("PASS: "+mode+" auth, viewer isolation, all 20 MCP privacy denials, service restart, release.",flush=True)
+    need(image(tag)["Id"]==expected,"Candidate tag changed during acceptance")
+    print("NOT RUN: host egress negatives, physical passkeys, full concurrency/expiry suite, cold boot, restore, external acceptance.")
+    print("NOT APPROVED: these exact-image observations require independent review; no release gates are promoted automatically.")
+
+def upgrade(version, expected):
+    """Operator entry point: tests and existing protected approval, never bypass."""
+    need(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-rc[0-9]+)?",version),"Invalid release version")
+    tag="stars-cloud-browser:"+version+"-local"
+    need(DIGEST.fullmatch(expected),"Expected reviewed image digest required")
+    need(not os.path.lexists(pending_path()),"Pending cutover journal; resolve through reviewed recovery")
+    smoke(tag,expected)
+    runtime_acceptance(tag,expected)
+    path=APPROVALS/(version+".json")
+    if not path.exists():
+        print("BLOCKED: independent evidence, complete recovery checkpoint and protected approval plan required.")
+        print("No production change made. Required plan: "+str(path))
+        return False
+    p=read_record(path)
+    need(p.get("new_tag")==tag and p.get("new_image")==expected,"Approval does not match requested candidate")
+    if not status(path): return False
+    cutover(path)
+    return True
+
+
 def gate_report(p):
     """Read-only structured explanation; missing or blocked gates never pass."""
     gates=p.get("gates",{})
@@ -538,6 +746,8 @@ def main():
     subs.add_parser("doctor",help="Read-only release inventory and next steps")
     t=subs.add_parser("test",help="Non-destructive dry run"); t.add_argument("--tag",required=True); t.add_argument("--image-id",required=True)
     s=subs.add_parser("smoke",help="Basic isolated browser diagnostics (not full acceptance)"); s.add_argument("--tag",required=True); s.add_argument("--image-id",required=True)
+    r=subs.add_parser("accept",help="Isolated exact-image runtime integration tests"); r.add_argument("--tag",required=True); r.add_argument("--image-id",required=True)
+    u=subs.add_parser("upgrade",help="Run smoke and acceptance, then use an independently approved plan if present"); u.add_argument("version"); u.add_argument("--image-id",required=True)
     p=subs.add_parser("status",help="Show outstanding release gates in a protected plan"); p.add_argument("--plan",type=Path,required=True)
     b=subs.add_parser("checkpoint-config",help="Create configuration-only backup"); b.add_argument("--tag",required=True); b.add_argument("--image-id",required=True); b.add_argument("--change-id",required=True)
     subs.add_parser("journal",help="Inspect unresolved maintenance record")
@@ -553,6 +763,9 @@ def main():
             if not doctor(): raise SystemExit(2)
         elif a.mode=="test": preflight(a.tag,a.image_id)
         elif a.mode=="smoke": smoke(a.tag,a.image_id)
+        elif a.mode=="accept": runtime_acceptance(a.tag,a.image_id)
+        elif a.mode=="upgrade":
+            if not upgrade(a.version,a.image_id): raise SystemExit(2)
         elif a.mode=="status":
             if not status(a.plan): raise SystemExit(2)
         elif a.mode=="checkpoint-config": config_checkpoint(a.tag,a.image_id,a.change_id)
