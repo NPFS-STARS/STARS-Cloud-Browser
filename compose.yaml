@@ -4,7 +4,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: stars-cloud-browser:0.4.1-local
+    image: stars-cloud-browser:0.5.0-rc1-local
     init: true
     # Startup is owned by the firewall-gated systemd unit; never start early at Docker boot.
     restart: "no"
@@ -35,6 +35,7 @@ services:
       STARS_BROWSER_CHROMIUM_SANDBOX: "1"
       STARS_BROWSER_PROFILE: /data/profile
       STARS_BROWSER_TRANSFER_DIR: /tmp/stars-browser-transfers
+      STARS_BROWSER_UNATTENDED_AI: ${STARS_BROWSER_UNATTENDED_AI:-0}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8811/healthz', timeout=3)"]
       interval: 30s
