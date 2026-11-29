@@ -338,10 +338,11 @@ async def stylesheet():
 async def write_grant(request:Request):
     data=await request.json()
     if not isinstance(data,dict): raise HTTPException(400,"Invalid request")
-    check_private_viewer(request)
-    try: controller.allow_mcp_write(data.get("seconds"))
-    except ValueError as exc: raise HTTPException(400,str(exc)) from exc
-    return {"remaining":controller.mcp_grant_remaining(), "unattended":ai_policy.unattended()}
+    async with manual.lock:
+        check_private_viewer(request)
+        try: controller.allow_mcp_write(data.get("seconds"))
+        except ValueError as exc: raise HTTPException(400,str(exc)) from exc
+        return {"remaining":controller.mcp_grant_remaining(), "unattended":ai_policy.unattended()}
 
 @app.get("/api/live", dependencies=[Depends(require_ui)])
 async def live_view(request: Request, fps: int = 2):
