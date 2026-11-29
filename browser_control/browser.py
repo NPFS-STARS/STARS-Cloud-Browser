@@ -10,6 +10,7 @@ from typing import Any
 from .security import UnsafeURL, validate_target
 from .transfers import TransferStore
 from . import ai_policy
+from .backend_config import BackendConfig
 
 
 class BrowserController:
@@ -23,11 +24,13 @@ class BrowserController:
         self.width, self.height = 1280, 800
         self.view_mode = "desktop"
         self.transfers = TransferStore()
+        self.backend = None
 
     async def start(self) -> None:
         from playwright.async_api import async_playwright
         self.playwright = await async_playwright().start()
-        profile = Path(os.environ.get("STARS_BROWSER_PROFILE", "/data/profile"))
+        self.backend = BackendConfig.from_environment()
+        profile = self.backend.profile
         profile.mkdir(parents=True, exist_ok=True)
         # Explicit system Chromium path avoids Playwright's separate browser
         # download. Fail closed if the requested Chromium sandbox cannot start.
@@ -35,7 +38,7 @@ class BrowserController:
         sandbox = os.environ.get("STARS_BROWSER_CHROMIUM_SANDBOX", "1") == "1"
         launch_options = {"executable_path": browser_path} if browser_path else {}
         self.context = await self.playwright.chromium.launch_persistent_context(
-            str(profile), headless=True, chromium_sandbox=sandbox,
+            str(profile), headless=not self.backend.graphical, chromium_sandbox=sandbox,
             **launch_options,
             viewport={"width": self.width, "height": self.height},
             accept_downloads=True,
@@ -55,6 +58,19 @@ class BrowserController:
             self._watch_page(page)
         if not self.context.pages:
             await self.context.new_page()
+
+    async def clear_sensitive_tabs(self) -> None:
+        """Neutral handoff: close all sensitive tabs before resuming AI.
+        Website cookies remain in the explicitly shared profile."""
+        async with self.lock:
+            old = list(self.context.pages)
+            await self.context.new_page()
+            for page in old:
+                await page.close(run_before_unload=False)
+            if len(self.context.pages) != 1 or self.context.pages[0].url != "about:blank":
+                raise RuntimeError("Privacy handoff could not verify a neutral tab")
+            self.selected = 0
+            self.view_mode = "desktop"
 
     async def stop(self) -> None:
         if self.context:
@@ -88,6 +104,8 @@ class BrowserController:
 
     async def _guard_route(self, route: Any) -> None:
         try:
+            if self.backend is not None:
+                self.backend.check_url(route.request.url)
             await asyncio.wait_for(asyncio.to_thread(validate_target, route.request.url), timeout=5)
             await route.continue_()
         except (UnsafeURL, asyncio.TimeoutError):
@@ -115,6 +133,8 @@ class BrowserController:
                     "mcp_unattended_configured": ai_policy.configured()}
 
     async def navigate(self, url: str) -> dict[str, Any]:
+        if self.backend is not None:
+            self.backend.check_url(url)
         await asyncio.wait_for(asyncio.to_thread(validate_target, url), timeout=5)
         async with self.lock:
             page = self._page()
