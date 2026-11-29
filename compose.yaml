@@ -26,6 +26,7 @@ services:
       - "127.0.0.1:8811:8811"
     volumes:
       - browser-profile:/data/profile
+      - browser-passkeys:/data/passkeys
     env_file:
       - .env
     environment:
@@ -54,3 +55,4 @@ networks:
         - subnet: 172.30.251.0/28
 volumes:
   browser-profile:
+  browser-passkeys:
