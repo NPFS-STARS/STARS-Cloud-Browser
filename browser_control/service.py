@@ -406,11 +406,19 @@ async def file_download(ident: str, request: Request):
             require_ui(request)
             check_private_viewer(request)
             rec = await controller.transfers.get(ident, direction="download")
-    except ValueError as exc:
+            # Capture bounded immutable bytes before releasing the handoff lock.
+            # A subsequent private scrub may delete the original file.
+            with rec.path.open("rb") as stream:
+                payload = stream.read(MAX_FILE_BYTES + 1)
+            if len(payload) > MAX_FILE_BYTES:
+                raise ValueError("File exceeds transfer limit")
+    except (ValueError, OSError) as exc:
         raise HTTPException(404, "File unavailable") from exc
-    return FileResponse(rec.path, filename=rec.name, media_type="application/octet-stream",
-                        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
-                                 "Content-Security-Policy": "default-src 'none'; sandbox"})
+    from urllib.parse import quote
+    return Response(payload, media_type="application/octet-stream",
+                    headers={"Content-Disposition": "attachment; filename*=UTF-8\'\'" + quote(rec.name, safe=""),
+                             "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+                             "Content-Security-Policy": "default-src 'none'; sandbox"})
 
 
 @app.delete("/api/files/{ident}", dependencies=[Depends(require_ui)])
@@ -478,6 +486,8 @@ async def command(cmd:Command, request: Request):
             require_ui(request)
             session = request.cookies.get("stars_browser_session", "")
             check_private_viewer(request)
+            if manual.private() and request.headers.get("x-stars-manual") != "1":
+                raise HTTPException(409, "Secure control requires manual command")
             if request.headers.get("x-stars-manual") == "1" and not manual.owns(session):
                 raise HTTPException(409, "Manual control expired; take control again")
             if manual.active() and not manual.owns(session):
