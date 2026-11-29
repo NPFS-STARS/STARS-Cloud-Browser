@@ -60,8 +60,11 @@ def _sign(payload: str, key: str) -> str:
     return hmac.new(key.encode(), payload.encode(), hashlib.sha256).hexdigest()
 
 
-def issue_session(key: str, ttl: int = 28800) -> str:
-    payload = f"{int(time.time()) + ttl}:{secrets.token_hex(16)}"
+def issue_session(key: str, ttl: int = 28800, credential_tag: str | None = None) -> str:
+    nonce = secrets.token_hex(16)
+    if credential_tag is not None:
+        nonce += "." + credential_tag
+    payload = f"{int(time.time()) + ttl}:{nonce}"
     return f"{payload}:{_sign(payload,key)}"
 
 
@@ -74,7 +77,12 @@ def verify_session(value: str | None, key: str) -> bool:
             return False
     except (ValueError, AttributeError):
         return False
-    return hmac.compare_digest(_sign(f"{stamp}:{nonce}",key),signature)
+    if not hmac.compare_digest(_sign(f"{stamp}:{nonce}",key),signature):
+        return False
+    if "." in nonce:
+        from .passkeys import active_tag
+        return active_tag(nonce.split(".", 1)[1])
+    return True
 
 
 def require_ui(request: Request) -> None:
