@@ -2,7 +2,13 @@
 
 The [release helper](../scripts/release_guard.py) accompanies [the SSH upgrade runbook](SETUP_AND_SECURITY.md#14a-updating-an-existing-installation-from-ssh). It is intended for future independently accepted releases of the reference single-service Compose deployment. It is not an installation script, an acceptance-evidence generator, or a way around a blocked test. No production files or scheduler are changed by adding it to the repository.
 
+## Quick start
+
+Start with `sudo python3 release_guard.py doctor` from a reviewed copy of the helper. It lists the installed version, local image tags and IDs, free storage and unresolved recovery state without selecting or approving a release. Compare the candidate against the reviewed release manifest. `--help` describes each mode. The dry run now prints each check and its elapsed time; failures identify the stage and a sanitized reason without dumping subprocess output or secrets. The cutover prompt displays the current version, target version, exact image ID and recovery checkpoint before requiring confirmation.
+
 ## Modes
+
+- `doctor`: read-only image inventory and next-step guidance. A pending recovery journal returns nonzero. An inventory listing is not acceptance evidence.
 
 - `test`: read-only preflight; checks local candidate image ID, existing service health, non-root/read-only/loopback baseline, dedicated network, exact persistent volume scope, capability and namespace restrictions, seccomp presence, bounded resources, Compose ownership, disk, firewall and Compose validation. It does **not** launch a candidate, generate an acceptance receipt, or certify runtime behavior.
 - `smoke`: preflight plus offline dependency verification, Chromium version, sandbox startup and JPEG capture, using the exact candidate image ID. Temporary containers have no network, host mounts, production secrets or published ports; the installed seccomp policy must match its guard pin. Smoke is not full runtime security acceptance and produces no approval record.
@@ -44,6 +50,9 @@ The helper checks the prior and candidate image IDs, validates configuration and
 Before stopping the browser it durably creates `cutover.pending.json` in the protected approval directory. It records maintenance intent, stopped state, pin writes, stopped candidate creation, startup intent and local acceptance. A new cutover refuses to proceed while this journal exists. On failure after maintenance begins, it attempts to stop the browser, verifies the stopped state where possible, records the failure phase and leaves the checkpoint in place. A successful local check deliberately leaves external acceptance pending. Use `journal` to inspect the phase; a reviewed host-specific recovery/acceptance procedure must resolve and archive the journal before another cutover. There is no automated journal-clearing or rollback command. SIGTERM/SIGHUP handling is best effort; abrupt process death or power loss leaves the last durable phase, not proof of the actual container state. It does **not** silently restore an older image: v0.6 and earlier do not enforce the v0.7 privacy latch. Keep ingress and scheduler quiesced, inspect the failure, and use the reviewed matching rollback plan. If stopping fails, use the independent recovery console. A full host rollback rehearsal remains required.
 
 ## Evidence and limitations
+
+Operator UX revision `0e8ae91ad79edd35d925a80c5b294d2cfbc88b55`: 44 targeted tests, 124 full regression tests and three subtests passed; compilation passed. Live read-only doctor and timed preflight passed on the reference VPS with v0.6.0 running and RC3 staged. Seven checks completed in approximately 0.25 seconds (sum of rounded stage timings); this is a single observation, not a performance benchmark. No acceptance gate was changed, no candidate was started and no production service was modified. Repeated integrity checks at the interactive approval boundary remain intentionally uncached.
+
 
 Hardened helper source revision `d829401c83417388026074d8cebebbd138158c21`: 40 targeted tests and 120 full regression tests plus three subtests passed; compilation passed. The stricter read-only `test` mode also passed against the actual reference VPS and exact staged RC3 image. This verifies preflight compatibility only. Journal transitions, failure containment, environment isolation and unsafe-setting rejection were exercised with simulated host operations; no real crash/power-loss, candidate runtime acceptance, full backup restore or cutover rehearsal was performed. Production was not changed.
 
