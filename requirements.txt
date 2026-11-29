@@ -4,3 +4,4 @@ playwright==1.64.1
 mcp>=1.15,<2
 python-multipart>=0.0.18,<1
 webauthn==2.7.0
+httpx>=0.28,<1
