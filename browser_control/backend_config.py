@@ -28,12 +28,13 @@ class BackendConfig:
     graphical: bool
     origins: frozenset
     isolated: bool
+    human_only: bool = False
 
     @classmethod
     def from_environment(cls):
         mode = os.environ.get("STARS_BROWSER_RENDER_MODE", "headless")
         role = os.environ.get("STARS_BROWSER_PROFILE_ROLE", "shared")
-        if mode not in ("headless", "graphical") or role not in ("shared", "isolated"):
+        if mode not in ("headless", "graphical") or role not in ("shared", "isolated", "human"):
             raise RuntimeError("Invalid browser backend configuration")
         profile = Path(os.environ.get("STARS_BROWSER_PROFILE", "/data/profile"))
         if not profile.is_absolute() or profile.is_symlink():
@@ -48,9 +49,9 @@ class BackendConfig:
             if raw != https_origin(raw):
                 raise RuntimeError("Allowed origins must be canonical HTTPS origins without paths")
             origins.add(raw)
-        if role == "isolated" and not origins:
+        if role in ("isolated", "human") and not origins:
             raise RuntimeError("Isolated profile requires an explicit origin allowlist")
-        return cls(profile, mode == "graphical", frozenset(origins), role == "isolated")
+        return cls(profile, mode == "graphical", frozenset(origins), role != "shared", role == "human")
 
     def check_url(self, url):
         if self.origins and https_origin(url) not in self.origins:
