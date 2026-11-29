@@ -9,7 +9,7 @@ import hashlib
 import hmac
 import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlencode, urlsplit
 
 GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -21,8 +21,8 @@ SCOPES = frozenset({
 
 @dataclass(frozen=True)
 class Pending:
-    owner: bytes
-    verifier: str
+    owner: bytes = field(repr=False)
+    verifier: str = field(repr=False)
     expires: float
     redirect: str
     scopes: tuple
