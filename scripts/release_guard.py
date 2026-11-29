@@ -364,6 +364,51 @@ def exclusive_profile(c):
             need(not run("docker","ps","--filter","volume="+mount["Name"],"--format","{{.ID}}").strip(),
                  "Persistent volume still attached to a running container")
 
+
+def pending_path():
+    return APPROVALS/"cutover.pending.json"
+
+def fsync_directory(path):
+    fd=os.open(path,os.O_DIRECTORY)
+    try: os.fsync(fd)
+    finally: os.close(fd)
+
+def begin_journal(p):
+    record={"schema":1,"phase":"maintenance-intent",
+            "old_image":p["old_image"],"new_image":p["new_image"],
+            "checkpoint_id":p["checkpoint_id"],
+            "checkpoint_sha256":p["checkpoint_sha256"],
+            "started_at":dt.datetime.now(dt.timezone.utc).isoformat()}
+    file=pending_path()
+    fd=os.open(file,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,"w") as out:
+        json.dump(record,out,sort_keys=True)
+        out.flush()
+        os.fsync(out.fileno())
+    fsync_directory(file.parent)
+    return record
+
+def advance_journal(record,phase):
+    record=dict(record,phase=phase,updated_at=dt.datetime.now(dt.timezone.utc).isoformat())
+    write_atomic(pending_path(),json.dumps(record,sort_keys=True)+"\n")
+    return record
+
+def journal_status():
+    protected(ROOT,True,private=False)
+    protected(ROOT/"security",True,private=False)
+    protected(APPROVALS,True)
+    file=pending_path()
+    if not os.path.lexists(file):
+        print("No pending cutover journal.")
+        return
+    protected(file)
+    need(file.stat().st_size<=16384,"Invalid journal size")
+    record=json.loads(file.read_text(),object_pairs_hook=unique_keys)
+    need(isinstance(record,dict) and record.get("schema")==1,"Invalid cutover journal")
+    print("Pending release journal: "+str(record.get("phase","unknown")))
+    print("Checkpoint: "+str(record.get("checkpoint_id","unknown")))
+    print("A reviewed recovery or acceptance procedure is required before another cutover.")
+
 def cutover(path):
     p=read_plan(path)
     # The administrator-approved host plan must already coordinate the real
@@ -372,6 +417,7 @@ def cutover(path):
     lockfd=os.open(APPROVALS/"cutover.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
     try:
         fcntl.flock(lockfd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        need(not os.path.lexists(pending_path()),"Pending cutover journal; resolve through reviewed recovery")
         c=preflight(p["new_tag"],p["new_image"])
         need(c["Image"]==p["old_image"] and image(p["old_tag"])["Id"]==p["old_image"],"Rollback image mismatch")
         need(image(p["new_tag"])["Config"].get("Labels",{}).get("org.opencontainers.image.revision")==p["revision"],"Candidate revision mismatch")
@@ -391,17 +437,24 @@ def cutover(path):
             need(digest(file)==p[k],"Configuration changed during confirmation")
         need(digest(ROOT/".env")==p["env_sha256"],"Private configuration changed during confirmation")
         checkpoint(p)
+        record=begin_journal(p)
         print("Starting guarded change. On failure the browser will remain stopped; follow reviewed rollback.")
         try:
             run("docker","compose","stop","browser",timeout=90)
+            need(not container()["State"]["Running"],"Existing browser did not stop")
             exclusive_profile(c)
+            record=advance_journal(record,"old-stopped")
             write_atomic(compose,new_compose)
             write_atomic(guard,new_guard)
+            record=advance_journal(record,"pins-written")
             run("docker","compose","config","--quiet")
             run("docker","compose","create","--no-build","--force-recreate","browser",timeout=90)
             n=container()
             need(not n["State"]["Running"] and n["Image"]==p["new_image"] and boundary(n)==boundary(c),"Stopped candidate boundary mismatch")
+            verify_baseline(n)
+            record=advance_journal(record,"candidate-created-stopped")
             run("python3","security/firewall.py","--check")
+            record=advance_journal(record,"startup-intent")
             run("python3","security/startup_guard.py",timeout=120)
             for _ in range(45):
                 try:
@@ -412,10 +465,18 @@ def cutover(path):
             n=container()
             need(n["Image"]==p["new_image"] and boundary(n)==boundary(c) and digest(ROOT/".env")==p["env_sha256"],"Running boundary mismatch")
             run("python3","security/firewall.py","--check")
+            verify_baseline(n)
+            record=advance_journal(record,"local-checks-passed-external-acceptance-pending")
             print("LOCAL CUTOVER CHECKS PASSED. Independent phone/MCP/TLS acceptance still required.")
         except BaseException:
-            try: run("docker","compose","stop","browser",timeout=90)
-            except Stop: print("STOP COULD NOT BE VERIFIED: use independent recovery console.")
+            phase="failure-stop-unverified"
+            try:
+                run("docker","compose","stop","browser",timeout=90)
+                if not container()["State"]["Running"]: phase="failure-stopped"
+            except Exception: pass
+            if phase=="failure-stop-unverified": print("STOP COULD NOT BE VERIFIED: use independent recovery console.")
+            try: advance_journal(record,phase)
+            except Exception: print("Journal update failed; preserve checkpoint and use recovery console.")
             raise
     finally: os.close(lockfd)
 
@@ -426,8 +487,13 @@ def main():
     s=subs.add_parser("smoke"); s.add_argument("--tag",required=True); s.add_argument("--image-id",required=True)
     p=subs.add_parser("status"); p.add_argument("--plan",type=Path,required=True)
     b=subs.add_parser("checkpoint-config"); b.add_argument("--tag",required=True); b.add_argument("--image-id",required=True); b.add_argument("--change-id",required=True)
+    subs.add_parser("journal")
     c=subs.add_parser("cutover"); c.add_argument("--plan",type=Path,required=True)
     a=parser.parse_args()
+    def interrupted(signum,frame):
+        raise Stop("Interrupted; inspect pending journal before recovery")
+    signal.signal(signal.SIGTERM,interrupted)
+    signal.signal(signal.SIGHUP,interrupted)
     try:
         need(os.geteuid()==0,"Run through authorized root administration")
         if a.mode=="test": preflight(a.tag,a.image_id)
@@ -435,8 +501,9 @@ def main():
         elif a.mode=="status":
             if not status(a.plan): raise SystemExit(2)
         elif a.mode=="checkpoint-config": config_checkpoint(a.tag,a.image_id,a.change_id)
+        elif a.mode=="journal": journal_status()
         else: cutover(a.plan)
-    except (Stop,OSError,ValueError,KeyError,TypeError) as exc:
+    except (Stop,OSError,ValueError,KeyError,TypeError,KeyboardInterrupt) as exc:
         print("STOP: "+(str(exc) if isinstance(exc,Stop) else type(exc).__name__))
         raise SystemExit(2)
 
