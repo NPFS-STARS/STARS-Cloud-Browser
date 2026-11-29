@@ -238,6 +238,7 @@ def doctor():
     if not APPROVALS.exists():
         print("Approval directory not yet provisioned.")
     print("Next: compare a candidate ID to the reviewed release manifest, then run test.")
+    print("Usage: test --tag CANDIDATE --image-id REVIEWED_DIGEST")
     print("Full runtime acceptance and administrator approval are separate requirements.")
     return True
 
@@ -300,12 +301,14 @@ def status(path):
     """Read a protected draft without requiring it to be approved."""
     p=read_record(path)
     report=gate_report(p)
+    print("Release gates: "+str(sum(value=="passed" for value in report.values()))+"/"+str(len(report))+" passed")
     for name,value in report.items():
         print(f"{name}: {value}")
     try:
         validate_plan(p)
     except Stop as exc:
         print("NOT READY: "+str(exc))
+        print("Next: resolve outstanding evidence and obtain administrator approval; do not change gate results without verification.")
         return False
     print("Plan fields complete; live preflight, checkpoint verification and confirmation still required.")
     return True
@@ -474,6 +477,10 @@ def cutover(path):
         need(digest(ROOT/".env")==p["env_sha256"],"Private configuration changed")
         checkpoint(p)
         new_compose,new_guard=render(p,compose.read_text(),guard.read_text())
+        print("Current release: "+p["old_tag"])
+        print("Approved candidate: "+p["new_tag"])
+        print("Candidate image ID: "+p["new_image"])
+        print("Recovery checkpoint: "+p["checkpoint_id"])
         need(input("Type approved new image ID to begin maintenance: ").strip()==p["new_image"],"Cancelled")
         need(read_plan(path)==p,"Approval changed")
         # Recheck after interactive confirmation, before any production write.
