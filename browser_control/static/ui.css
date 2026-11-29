@@ -280,3 +280,18 @@ h1 { margin: 3px 0 0; font-size: clamp(17px, 2.3vw, 21px); line-height: 1.25; le
   html { scroll-behavior: auto; }
   *, *::before, *::after { transition: none !important; }
 }
+
+/* Fullscreen takeover reuses the same authenticated stream and command dock. */
+.manual-toolbar[hidden], [hidden] { display: none !important; }
+.manual-toolbar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; padding:8px; background:#0c1626; }
+.manual-toolbar strong { margin-right:auto; font-size:13px; }
+html[data-manual="active"] { overflow:hidden; }
+html[data-manual="active"] .viewer { position:fixed; inset:0; z-index:30; display:flex; flex-direction:column; border:0; border-radius:0; margin:0; padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); background:#080f1b; }
+html[data-manual="active"] .viewer-top { display:none; }
+html[data-manual="active"] #workspace { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; overflow:hidden; }
+html[data-manual="active"] #screen { width:100%; height:100%; max-width:none; max-height:100%; object-fit:contain; touch-action:none; }
+html[data-manual="active"] .statusbar { min-height:30px; padding:6px 10px; }
+html[data-manual="active"] #controls { display:none; }
+html[data-manual="active"][data-keyboard="open"] #controls { display:block; z-index:40; position:fixed; bottom:0; }
+html[data-manual="active"][data-keyboard="open"] .viewer { bottom:112px; }
+html[data-manual="active"] .manual-toolbar button { min-height:44px; }
