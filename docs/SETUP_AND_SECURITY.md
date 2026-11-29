@@ -373,6 +373,8 @@ Do **not** run `tailscale serve reset` or blindly flush iptables; both may disru
 
 **This is a version-independent operator runbook, not permission to promote an unaccepted build.** The original installation examples above describe the historical v0.4.1 baseline. For later versions, consult the corresponding release evidence and use the installed, host-specific startup guard. Do not copy an old source guard over a newer live guard.
 
+For a reusable command-line preflight and independently approved cutover helper, see [Release helper](RELEASE_HELPER.md). The helper is staged and source-tested; its live trust provisioning and cutover rehearsal remain outstanding. It cannot clear a blocked runtime acceptance gate.
+
 ### Step 1 — Connect and check (no changes)
 
 Connect using your own authorized SSH account and the SSH port configured on your VPS:
