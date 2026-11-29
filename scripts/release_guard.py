@@ -294,7 +294,7 @@ def smoke(tag, expected):
 # This program executes INSIDE the exact candidate, with only disposable
 # secrets, loopback networking and tmpfs storage. No host files are mounted.
 RUNTIME_PROBE = r'''
-import asyncio, contextlib, os, secrets, signal, subprocess, sys, time
+import asyncio, os, secrets, signal, socket, subprocess, sys, time
 import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
@@ -343,6 +343,13 @@ def stop(proc):
     # Xvfb's wrapper can exit while children are still alive.
     try: os.killpg(proc.pid,signal.SIGTERM)
     except ProcessLookupError: pass
+    # Prove the old listener is gone before accepting a new process.
+    for _ in range(50):
+        with socket.socket() as sock:
+            sock.settimeout(0.2)
+            if sock.connect_ex(("127.0.0.1",8811)) != 0: return
+        time.sleep(0.2)
+    raise RuntimeError("old service listener did not stop")
 
 async def ready(client, proc):
     for _ in range(90):
