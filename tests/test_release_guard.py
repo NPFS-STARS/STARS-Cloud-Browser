@@ -269,3 +269,44 @@ def test_subprocess_does_not_inherit_docker_overrides(monkeypatch):
         return SimpleNamespace(stdout="")
     monkeypatch.setattr(g.subprocess,"run",runner)
     g.run("docker","version")
+
+def test_doctor_inventory_never_approves_or_selects(monkeypatch,tmp_path,capsys):
+    from types import SimpleNamespace
+    monkeypatch.setattr(g,"ROOT",tmp_path)
+    monkeypatch.setattr(g,"APPROVALS",tmp_path/"approvals")
+    monkeypatch.setattr(g,"container",lambda:{"Config":{"Image":"stars-cloud-browser:old"},"Image":OLD,"State":{"Running":True}})
+    monkeypatch.setattr(g.shutil,"disk_usage",lambda path:SimpleNamespace(free=4*1024**3))
+    def runner(*args,**kwargs):
+        assert args[:3]==("docker","image","ls")
+        return "stars-cloud-browser:new "+NEW+"\nstars-cloud-browser:new "+NEW+"\ninvalid secret-like text"
+    monkeypatch.setattr(g,"run",runner)
+    assert g.doctor() is True
+    output=capsys.readouterr().out
+    assert output.count("stars-cloud-browser:new")==1
+    assert "secret-like" not in output
+    assert "Full runtime acceptance" in output
+    g.APPROVALS.mkdir()
+    (g.APPROVALS/"cutover.pending.json").write_text("{}")
+    assert g.doctor() is False
+    assert "BLOCKED" in capsys.readouterr().out
+
+def test_step_reports_safe_failure_and_success(capsys):
+    assert g.check_step("Fixture",lambda:123)==123
+    assert "PASS: Fixture" in capsys.readouterr().out
+    def fail():
+        raise OSError("secret-like raw error")
+    with pytest.raises(OSError):
+        g.check_step("Fixture",fail)
+    output=capsys.readouterr().out
+    assert "FAIL: Fixture" in output and "secret-like" not in output
+
+@pytest.mark.parametrize("error,expected",[
+    (g.subprocess.TimeoutExpired(["docker"],1),"Timed out"),
+    (g.subprocess.CalledProcessError(7,["docker"],stderr="private"),"exit 7")])
+def test_safe_command_errors(monkeypatch,error,expected):
+    def runner(*args,**kwargs):
+        raise error
+    monkeypatch.setattr(g.subprocess,"run",runner)
+    with pytest.raises(g.Stop,match=expected) as exc:
+        g.run("docker","inspect","private")
+    assert "private" not in str(exc.value)
