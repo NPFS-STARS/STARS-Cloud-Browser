@@ -106,6 +106,8 @@ def require_ui(request: Request) -> None:
 
 
 def require_mcp(request: Request) -> None:
+    if os.environ.get('STARS_BROWSER_PROFILE_ROLE', 'shared') == 'human':
+        raise HTTPException(status_code=403, detail='Human-only profile; MCP disabled')
     token = os.environ.get("STARS_BROWSER_MCP_TOKEN", "")
     expected = "Bearer " + token
     if len(token) < 32 or not hmac.compare_digest(request.headers.get("authorization", ""), expected):
