@@ -20,7 +20,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* \
     && groupadd -g 10001 browser \
     && useradd -u 10001 -g browser -d /home/browser -M -s /usr/sbin/nologin browser \
-    && install -d -m 0700 -o browser -g browser /home/browser /home/browser/.cache /data /data/profile
+    && install -d -m 0700 -o browser -g browser /home/browser /home/browser/.cache /data /data/profile /data/passkeys
 
 WORKDIR /app
 COPY requirements.txt /app/requirements.txt
