@@ -477,6 +477,56 @@ def runtime_acceptance(tag, expected):
     print("NOT RUN: host egress negatives, physical passkeys, full concurrency/expiry suite, cold boot, restore, external acceptance.")
     print("NOT APPROVED: these exact-image observations require independent review; no release gates are promoted automatically.")
 
+
+def prepare_draft(version, tag, expected):
+    """Record exact-image observations without asserting independent evidence."""
+    protected(ROOT,True,private=False)
+    protected(ROOT/"security",True,private=False)
+    try: APPROVALS.mkdir(mode=0o700)
+    except FileExistsError: pass
+    protected(APPROVALS,True)
+    path=APPROVALS/(version+".json")
+    need(not os.path.lexists(path),"Existing plan; will not overwrite")
+    need(not os.path.lexists(pending_path()),"Pending cutover journal")
+    current=container()
+    candidate=image(tag)
+    need(candidate["Id"]==expected,"Candidate changed")
+    revision=(candidate["Config"].get("Labels") or {}).get("org.opencontainers.image.revision","")
+    need(isinstance(revision,str) and REV.fullmatch(revision),"Candidate revision missing")
+    old_tag=current["Config"]["Image"]
+    old_image=current["Image"]
+    need(TAG.fullmatch(old_tag) and DIGEST.fullmatch(old_image) and old_image!=expected,
+         "Invalid current release or already installed")
+    fields={}
+    for file,key in ((ROOT/"compose.yaml","compose_sha256"),
+                     (ROOT/"security/startup_guard.py","guard_sha256"),
+                     (ROOT/"security/seccomp_profile.json","seccomp_sha256"),
+                     (ROOT/".env","env_sha256")):
+        protected(file,private=(key=="env_sha256"))
+        fields[key]=digest(file)
+    p=dict(old_tag=old_tag,old_image=old_image,new_tag=tag,new_image=expected,
+           revision=revision,direction="upgrade",approved=False,
+           gates={k:"not_run" for k in REQUIRED},
+           created_at=dt.datetime.now(dt.timezone.utc).isoformat(),
+           observations={"smoke":"passed","isolated_http_mcp_privacy":"passed",
+                         "render_modes":["headless","graphical"],
+                         "restart_scope":"service-process only",
+                         "independent_review":"pending"},
+           **fields)
+    # No expiry, evidence reference or recovery checksum is invented.
+    p["gates"]["exact_artifact_runtime"]="blocked"
+    p["gates"]["privacy_restart"]="blocked"
+    p["gates"]["negative_auth"]="blocked"
+    fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,"w") as out:
+        json.dump(p,out,sort_keys=True,indent=2)
+        out.flush()
+        os.fsync(out.fileno())
+    fsync_directory(APPROVALS)
+    print("Created unapproved protected draft: "+str(path))
+    return path
+
+
 def upgrade(version, expected):
     """Operator entry point: tests and existing protected approval, never bypass."""
     need(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-rc[0-9]+)?",version),"Invalid release version")
@@ -486,7 +536,8 @@ def upgrade(version, expected):
     smoke(tag,expected)
     runtime_acceptance(tag,expected)
     path=APPROVALS/(version+".json")
-    if not path.exists():
+    if not os.path.lexists(path):
+        prepare_draft(version,tag,expected)
         print("BLOCKED: independent evidence, complete recovery checkpoint and protected approval plan required.")
         print("No production change made. Required plan: "+str(path))
         return False
