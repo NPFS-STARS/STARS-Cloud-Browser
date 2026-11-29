@@ -18,7 +18,7 @@ def unattended():
         with db() as conn:
             conn.execute("CREATE TABLE IF NOT EXISTS ai_policy (id INTEGER PRIMARY KEY CHECK(id=1), revoked INTEGER NOT NULL CHECK(revoked IN (0,1)))")
             row = conn.execute("SELECT revoked FROM ai_policy WHERE id=1").fetchone()
-            return row is None or row[0] == 0
+            return row is not None and row[0] == 0
     except (OSError, sqlite3.Error, RuntimeError):
         log.error("Unattended AI denied: policy store unavailable")
         return False
