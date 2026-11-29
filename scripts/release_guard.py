@@ -45,11 +45,15 @@ def run(*args, timeout=60):
         raise Stop("Command failed: " + " ".join(args[:2])) from None
 
 def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    h=hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda:f.read(1024*1024),b""):
+            h.update(block)
+    return h.hexdigest()
 
-def protected(path, directory=False):
+def protected(path, directory=False, private=True):
     info = path.lstat()
-    need(not path.is_symlink() and info.st_uid == 0 and not info.st_mode & 0o077,
+    need(not path.is_symlink() and info.st_uid == 0 and not info.st_mode & (0o077 if private else 0o022),
          "Unprotected release record")
     need(stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode),
          "Invalid release record type")
@@ -163,11 +167,13 @@ def checkpoint(p):
     return folder
 
 def write_atomic(path, content):
-    protected(path)
+    protected(path, private=False)
+    mode=stat.S_IMODE(path.stat().st_mode)
     temp=path.with_name(path.name+".release-next")
     fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
     try:
         with os.fdopen(fd,"w") as f:
+            os.fchmod(f.fileno(),mode)
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
@@ -197,15 +203,20 @@ def cutover(path):
         need(image(p["new_tag"])["Config"].get("Labels",{}).get("org.opencontainers.image.revision")==p["revision"],"Candidate revision mismatch")
         compose=ROOT/"compose.yaml"; guard=ROOT/"security/startup_guard.py"
         for file,k in ((compose,"compose_sha256"),(guard,"guard_sha256"),(ROOT/"security/seccomp_profile.json","seccomp_sha256")):
-            protected(file)
+            protected(file, private=False)
             need(digest(file)==p[k],"Installed configuration changed")
         checkpoint(p)
         new_compose,new_guard=render(p,compose.read_text(),guard.read_text())
         need(input("Type approved new image ID to begin maintenance: ").strip()==p["new_image"],"Cancelled")
         need(read_plan(path)==p,"Approval changed")
+        # Recheck after interactive confirmation, before any production write.
+        need(container()["Image"]==p["old_image"] and image(p["new_tag"])["Id"]==p["new_image"],"Image changed during confirmation")
+        for file,k in ((compose,"compose_sha256"),(guard,"guard_sha256"),(ROOT/"security/seccomp_profile.json","seccomp_sha256")):
+            need(digest(file)==p[k],"Configuration changed during confirmation")
+        checkpoint(p)
         print("Starting guarded change. On failure the browser will remain stopped; follow reviewed rollback.")
-        run("docker","compose","stop","browser",timeout=90)
         try:
+            run("docker","compose","stop","browser",timeout=90)
             exclusive_profile(c)
             write_atomic(compose,new_compose)
             write_atomic(guard,new_guard)
