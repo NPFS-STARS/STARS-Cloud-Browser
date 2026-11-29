@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Reference-host release helper. No acceptance test or approval is manufactured here.
 
-Use 'test' for non-mutating preflight. 'cutover' is for independently accepted
+Use test for non-mutating preflight, smoke for basic offline runtime diagnostics,
+status for gate reporting and checkpoint-config for a configuration-only backup.
+Cutover is for independently accepted
 artifacts only, under a root-protected administrator-approved maintenance plan.
 Cryptographic release signing is deferred until after v1.0; acceptance is not.
 """
@@ -18,6 +20,7 @@ import stat
 import subprocess
 import time
 import urllib.request
+import uuid
 
 ROOT = Path("/opt/stars-cloud-browser")
 NAME = "stars-cloud-browser-browser-1"
@@ -146,6 +149,10 @@ def smoke(tag, expected):
     preflight(tag, expected)
     seccomp = ROOT/"security/seccomp_profile.json"
     protected(seccomp, private=False)
+    guard=ROOT/"security/startup_guard.py"
+    protected(guard,private=False)
+    pins=re.findall(r"(?m)^SECCOMP = '([0-9a-f]{64})'$",guard.read_text())
+    need(len(pins)==1 and digest(seccomp)==pins[0],"Seccomp does not match installed guard")
     candidate = image(tag)
     need(candidate["Id"] == expected, "Candidate changed before smoke")
     need(candidate["Config"]["User"] == "10001:10001", "Candidate image user mismatch")
@@ -164,10 +171,20 @@ def smoke(tag, expected):
               "--tmpfs","/data/profile:size=128m,uid=10001,gid=10001,mode=0700,nosuid,nodev",
               "--tmpfs","/home/browser/.cache:size=64m,uid=10001,gid=10001,mode=0700,nosuid,nodev")
     # Basic diagnostics have no service or MCP authentication interaction.
-    run(*common,"--entrypoint","python",expected,"-m","pip","check",timeout=90)
-    version=run(*common,"--entrypoint","/usr/bin/chromium",expected,"--version",timeout=90)
+    def probe(entry,*args):
+        # Docker can outlive a timed-out CLI. Bound and clean up only this
+        # uniquely named disposable probe, never a production container.
+        name="stars-browser-smoke-"+uuid.uuid4().hex
+        try:
+            return run(*common,"--name",name,"--entrypoint",entry,expected,*args,timeout=90)
+        except BaseException:
+            try: run("docker","rm","-f",name,timeout=20)
+            except Stop: print("Probe cleanup not confirmed: "+name)
+            raise
+    probe("python","-m","pip","check")
+    version=probe("/usr/bin/chromium","--version")
     need("Chromium" in version,"Unexpected browser version output")
-    result=run(*common,"--entrypoint","python",expected,"-m","browser_control.diag",timeout=90)
+    result=probe("python","-m","browser_control.diag")
     need("STARS_BROWSER_CHROMIUM_SMOKE_OK" in result.splitlines(),"Browser smoke did not report success")
     need(image(tag)["Id"]==expected,"Candidate tag changed during smoke")
     print("PASS: installed dependencies, Chromium version, offline sandbox startup and JPEG capture.")
