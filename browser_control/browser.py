@@ -9,6 +9,7 @@ from typing import Any
 
 from .security import UnsafeURL, validate_target
 from .transfers import TransferStore
+from . import ai_policy
 
 
 class BrowserController:
@@ -66,13 +67,21 @@ class BrowserController:
         page.on("download", self.transfers.observe_download)
 
     def allow_mcp_write(self, seconds: int) -> None:
-        if not isinstance(seconds, int) or seconds not in (0, 300, 900, 1800):
-            raise ValueError("Allowed grant durations: 0, 300, 900, 1800 seconds")
-        self.mcp_write_until = time.monotonic() + seconds if seconds else 0.0
+        if type(seconds) is not int or seconds not in (-1, 0, 300, 900, 1800):
+            raise ValueError("Allowed grant durations: 0, 300, 900, 1800 seconds; -1 for operator-enabled unattended access")
+        if seconds == -1:
+            ai_policy.set_revoked(False)
+            self.mcp_write_until = 0.0
+            return
+        if seconds == 0:
+            self.mcp_write_until = 0.0
+            ai_policy.set_revoked(True)
+            return
+        self.mcp_write_until = time.monotonic() + seconds
 
     def require_mcp_write(self) -> None:
-        if time.monotonic() >= self.mcp_write_until:
-            raise PermissionError("Browser interactions require a time-limited grant from the Tailnet viewer")
+        if not ai_policy.unattended() and time.monotonic() >= self.mcp_write_until:
+            raise PermissionError("Browser interactions require an owner grant or operator-enabled unattended access")
 
     def mcp_grant_remaining(self) -> int:
         return max(0, int(self.mcp_write_until - time.monotonic()))
@@ -101,7 +110,9 @@ class BrowserController:
             return {"url": p.url, "title": (await p.title())[:150],
                     "tab": self.selected, "tabs": await self._tabs(),
                     "viewport": viewport, "view_mode": self.view_mode,
-                    "mcp_grant_remaining": self.mcp_grant_remaining()}
+                    "mcp_grant_remaining": self.mcp_grant_remaining(),
+                    "mcp_unattended": ai_policy.unattended(),
+                    "mcp_unattended_configured": ai_policy.configured()}
 
     async def navigate(self, url: str) -> dict[str, Any]:
         await asyncio.wait_for(asyncio.to_thread(validate_target, url), timeout=5)

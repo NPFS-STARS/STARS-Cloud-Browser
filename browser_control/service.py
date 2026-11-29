@@ -15,6 +15,8 @@ from .browser import BrowserController
 from .transfers import MAX_FILE_BYTES
 from .security import check_configuration, issue_session, require_ui, require_mcp
 from .pairing import pairing, LIFETIME_SECONDS
+from .passkeys import router as passkey_router, set_recovery_cookie
+from . import ai_policy
 
 controller = BrowserController()
 STATIC = Path(__file__).parent / "static"
@@ -208,6 +210,7 @@ async def perimeter(request: Request, call_next):
     return await call_next(request)
 
 app.mount("/mcp",mcp.streamable_http_app())
+app.include_router(passkey_router)
 
 @app.get("/healthz")
 async def healthz():
@@ -215,7 +218,7 @@ async def healthz():
 
 @app.get("/login")
 async def login_page():
-    return HTMLResponse("""<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head><body><h2>STARS Cloud Browser</h2><p>Tailnet-only viewer</p><form action='/login' method='post'><input type='password' name='token' autocomplete='current-password' placeholder='Access secret' required><button type='submit'>Sign in</button></form><p><a href="/pair">No access token? Request administrator-approved pairing</a></p></body></html>""")
+    return HTMLResponse("""<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head><body><h2>STARS Cloud Browser</h2><p>Tailnet-only viewer</p><button id="login-passkey" type="button">Sign in with passkey</button><p id="passkey-status" role="status"></p><script src="/passkeys/client.js" defer></script><form action='/login' method='post'><input type='password' name='token' autocomplete='current-password' placeholder='Access secret' required><button type='submit'>Sign in</button></form><p><a href="/pair">No access token? Request administrator-approved pairing</a></p></body></html>""", headers={"Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
 
 @app.post("/login")
 async def login_post(request:Request):
@@ -228,7 +231,9 @@ async def login_post(request:Request):
     if len(secret)<40 or not hmac.compare_digest(supplied,secret):
         raise HTTPException(401,"Invalid secret")
     response=Response(status_code=303,headers={"Location":"/"})
-    response.set_cookie("stars_browser_session",issue_session(secret),secure=True,httponly=True,samesite="strict",max_age=28800,path="/")
+    session = issue_session(secret)
+    response.set_cookie("stars_browser_session",session,secure=True,httponly=True,samesite="strict",max_age=28800,path="/")
+    set_recovery_cookie(response, session)
     return response
 
 @app.get("/pair")
@@ -262,8 +267,10 @@ async def pairing_finish(request: Request):
     if authorized:
         secret=os.environ.get("STARS_BROWSER_UI_SECRET","")
         response=Response(status_code=303,headers={"Location":"/","Cache-Control":"no-store"})
-        response.set_cookie("stars_browser_session",issue_session(secret),secure=True,
+        session = issue_session(secret)
+        response.set_cookie("stars_browser_session",session,secure=True,
                             httponly=True,samesite="strict",max_age=28800,path="/")
+        set_recovery_cookie(response, session)
         response.delete_cookie("stars_browser_pair",secure=True,httponly=True,samesite="strict",path="/")
         return response
     return HTMLResponse(
@@ -280,6 +287,7 @@ async def pairing_finish(request: Request):
 async def logout():
     response=Response(status_code=303,headers={"Location":"/login"})
     response.delete_cookie("stars_browser_session",secure=True,samesite="strict",path="/")
+    response.delete_cookie("stars_passkey_recovery",secure=True,httponly=True,samesite="strict",path="/passkeys")
     return response
 
 @app.get("/")
@@ -309,7 +317,7 @@ async def write_grant(request:Request):
     if not isinstance(data,dict): raise HTTPException(400,"Invalid request")
     try: controller.allow_mcp_write(data.get("seconds"))
     except ValueError as exc: raise HTTPException(400,str(exc)) from exc
-    return {"remaining":controller.mcp_grant_remaining()}
+    return {"remaining":controller.mcp_grant_remaining(), "unattended":ai_policy.unattended()}
 
 @app.get("/api/live", dependencies=[Depends(require_ui)])
 async def live_view(request: Request, fps: int = 2):
@@ -324,6 +332,7 @@ async def live_view(request: Request, fps: int = 2):
         try:
             while not await request.is_disconnected():
                 try:
+                    require_ui(request)
                     picture = await controller.screenshot("jpeg")
                 except Exception:
                     break
