@@ -10,7 +10,7 @@ let manualOwned = false;
 let manualTimer;
 let manualBusy = false;
 let gesture = null;
-let scrollQueue = Promise.resolve();
+let scrollBusy = false;
 
 async function api(path, options = {}) {
   const res = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...options });
@@ -23,7 +23,7 @@ async function api(path, options = {}) {
 }
 async function command(op, args = {}) {
   return (await api('/api/command', {
-    method: 'POST', headers: { 'Content-Type':'application/json', 'X-STARS-BROWSER-UI':'1' },
+    method: 'POST', headers: { 'Content-Type':'application/json', 'X-STARS-BROWSER-UI':'1', ...(manualOwned ? {'X-Stars-Manual':'1'} : {}) },
     body: JSON.stringify({ op, ...args })
   })).json();
 }
@@ -220,7 +220,10 @@ $('screen').addEventListener('pointerup', event => {
   if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) {
     const scale = Math.min($('screen').clientWidth / viewport.width, $('screen').clientHeight / viewport.height);
     const amount = Math.max(-1600, Math.min(1600, Math.round(dy / scale)));
-    scrollQueue = scrollQueue.then(() => manualOwned && execute('scroll', {...g.point,dy:amount}));
+    if (!scrollBusy) {
+      scrollBusy = true;
+      execute('scroll', {...g.point,dy:amount}).finally(() => { scrollBusy = false; });
+    }
   } else if (Math.abs(dx) < 12 && Math.abs(dy) < 12) execute('click', g.point);
 });
 $('screen').addEventListener('pointercancel', () => { gesture = null; });
@@ -230,7 +233,10 @@ $('screen').addEventListener('wheel', event => {
   if (!point) return;
   event.preventDefault();
   const dy = Math.max(-1600, Math.min(1600, Math.round(event.deltaY)));
-  scrollQueue = scrollQueue.then(() => manualOwned && execute('scroll', {...point,dy}));
+  if (!scrollBusy) {
+    scrollBusy = true;
+    execute('scroll', {...point,dy}).finally(() => { scrollBusy = false; });
+  }
 }, {passive:false});
 async function manualAction(action) {
   return (await api('/api/manual', {method:'POST',headers:{'Content-Type':'application/json','X-STARS-BROWSER-UI':'1'},body:JSON.stringify({action})})).json();
@@ -306,7 +312,10 @@ $('filesPanel').addEventListener('toggle', () => { if ($('filesPanel').open) lis
 setInterval(() => { if (!document.hidden && $('filesPanel').open) listFiles(); }, 15000);
 // Only refresh when the phone is looking at the browser. No permanent rapid screenshot stream.
 document.addEventListener('visibilitychange', () => { syncLive(); if(!document.hidden) refresh(); });
-window.addEventListener('pagehide', () => { liveConnected=false; $('screen').removeAttribute('src'); });
+window.addEventListener('pagehide', () => {
+  if (manualOwned) fetch('/api/manual', {method:'POST',credentials:'same-origin',keepalive:true,headers:{'Content-Type':'application/json','X-STARS-BROWSER-UI':'1'},body:JSON.stringify({action:'release'})}).catch(() => {});
+  liveConnected=false; $('screen').removeAttribute('src');
+});
 pollTimer = setInterval(refresh, 7000);
 syncLive();
 refresh();
