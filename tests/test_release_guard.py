@@ -112,3 +112,88 @@ def test_unsigned_protected_plan_and_blocked_runtime_gate(monkeypatch,tmp_path):
         g.read_plan(file)
     with pytest.raises(g.Stop,match="protected release-approvals"):
         g.read_plan(tmp_path/"untrusted.json")
+
+def smoke_fixture(monkeypatch,tmp_path):
+    root=tmp_path/"root";root.mkdir()
+    security=root/"security";security.mkdir()
+    sec=security/"seccomp_profile.json";sec.write_text("{}")
+    (security/"startup_guard.py").write_text("SECCOMP = '"+g.digest(sec)+"'\n")
+    monkeypatch.setattr(g,"ROOT",root)
+    monkeypatch.setattr(g,"protected",lambda *a,**k:None)
+    monkeypatch.setattr(g,"preflight",lambda *a:None)
+    monkeypatch.setattr(g,"image",lambda tag:{"Id":NEW,"Config":{"User":"10001:10001"}})
+    return root
+
+def test_smoke_only_runs_offline_exact_image_diagnostics(monkeypatch,tmp_path,capsys):
+    smoke_fixture(monkeypatch,tmp_path)
+    calls=[]
+    def runner(*args,**kw):
+        calls.append(args)
+        if args[-1]=="--version":return "Chromium 156"
+        if args[-1]=="browser_control.diag":return "STARS_BROWSER_CHROMIUM_SMOKE_OK\n"
+        return ""
+    monkeypatch.setattr(g,"run",runner)
+    g.smoke("stars-cloud-browser:new",NEW)
+    assert len(calls)==3
+    for cmd in calls:
+        assert cmd[:2]==("docker","run") and NEW in cmd
+        assert cmd[cmd.index("--network")+1]=="none"
+        assert "--read-only" in cmd and "--pull=never" in cmd
+        assert "--env-file" not in cmd and "--volume" not in cmd and "-v" not in cmd and "--publish" not in cmd
+        assert "STARS_BROWSER_UNATTENDED_AI=0" in cmd
+    assert "NOT APPROVED" in capsys.readouterr().out
+
+def test_smoke_failure_cleans_own_probe_only(monkeypatch,tmp_path):
+    smoke_fixture(monkeypatch,tmp_path)
+    calls=[]
+    def runner(*args,**kw):
+        calls.append(args)
+        if args[:2]==("docker","run"):raise g.Stop("probe failed")
+        return ""
+    monkeypatch.setattr(g,"run",runner)
+    with pytest.raises(g.Stop,match="probe failed"):
+        g.smoke("stars-cloud-browser:new",NEW)
+    assert calls[1]==("docker","rm","-f",calls[0][calls[0].index("--name")+1])
+    assert calls[1][-1].startswith("stars-browser-smoke-")
+
+def test_smoke_rejects_seccomp_change_before_docker(monkeypatch,tmp_path):
+    root=smoke_fixture(monkeypatch,tmp_path)
+    (root/"security/seccomp_profile.json").write_text("changed")
+    monkeypatch.setattr(g,"run",lambda *a,**k:pytest.fail("Unexpected probe"))
+    with pytest.raises(g.Stop,match="Seccomp"):
+        g.smoke("stars-cloud-browser:new",NEW)
+
+def test_status_explains_missing_and_blocked_gates(monkeypatch,capsys):
+    p=plan()
+    p["gates"]["exact_artifact_runtime"]="blocked"
+    del p["gates"]["negative_auth"]
+    monkeypatch.setattr(g,"read_record",lambda path:p)
+    assert g.status(Path("synthetic.json")) is False
+    output=capsys.readouterr().out
+    assert "exact_artifact_runtime: blocked" in output
+    assert "negative_auth: missing" in output
+    assert "NOT READY" in output
+
+def test_config_checkpoint_is_not_full_backup(monkeypatch,tmp_path,capsys):
+    root=tmp_path/"root";root.mkdir()
+    (root/"security").mkdir();(root/"backups").mkdir()
+    (root/"compose.yaml").write_text("synthetic")
+    (root/"security/startup_guard.py").write_text("synthetic")
+    (root/"security/seccomp_profile.json").write_text("{}")
+    (root/".env").write_text("not copied")
+    monkeypatch.setattr(g,"ROOT",root)
+    monkeypatch.setattr(g,"protected",lambda *a,**k:None)
+    monkeypatch.setattr(g,"preflight",lambda *a:{"Image":OLD})
+    g.config_checkpoint("stars-cloud-browser:new",NEW,"fixture")
+    folder=root/"backups/fixture"
+    data=json.loads((folder/"config-checkpoint.json").read_text())
+    assert data["kind"]=="configuration-only"
+    assert data["image"]==OLD
+    assert set(data["files"])=={"compose.yaml","startup_guard.py","seccomp_profile.json"}
+    assert not (folder/"release-checkpoint.json").exists()
+    assert not (folder/".env").exists()
+    assert "INCOMPLETE" in capsys.readouterr().out
+    with pytest.raises(FileExistsError):
+        g.config_checkpoint("stars-cloud-browser:new",NEW,"fixture")
+    with pytest.raises(g.Stop,match="Invalid checkpoint"):
+        g.config_checkpoint("stars-cloud-browser:new",NEW,"../outside")
