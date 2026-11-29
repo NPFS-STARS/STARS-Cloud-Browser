@@ -14,7 +14,7 @@ def plan():
         gates={k:"passed" for k in g.REQUIRED},approved=True,direction="upgrade",
         expires_at=(dt.datetime.now(dt.timezone.utc)+dt.timedelta(hours=1)).isoformat(),
         compose_sha256="d"*64,guard_sha256="e"*64,seccomp_sha256="f"*64,
-        checkpoint_sha256="0"*64,checkpoint_id="fixture",evidence_ref="synthetic-only")
+        env_sha256="1"*64,checkpoint_sha256="0"*64,checkpoint_id="fixture",evidence_ref="synthetic-only")
 
 @pytest.mark.parametrize("gate",g.REQUIRED)
 def test_every_gate_required(gate):
@@ -54,6 +54,8 @@ def test_mocked_cutover_sequence(monkeypatch,tmp_path,failure):
     compose=root/"compose.yaml";compose.write_text("services:\n  browser:\n    image: "+p["old_tag"]+"\n")
     guard=security/"startup_guard.py";guard.write_text("IMAGE = '"+OLD+"'\ninspect('"+p["old_tag"]+"')\n")
     sec=security/"seccomp_profile.json";sec.write_text("{}")
+    (root/".env").write_text("synthetic fixture")
+    p["env_sha256"]=g.digest(root/".env")
     for f,k in [(compose,"compose_sha256"),(guard,"guard_sha256"),(sec,"seccomp_sha256")]:
         p[k]=g.digest(f)
     calls=[]
