@@ -432,7 +432,10 @@ async def snapshot():
 async def command(cmd:Command, request: Request):
     try:
         async with manual.lock:
-            if manual.active() and not manual.owns(request.cookies.get("stars_browser_session", "")):
+            session = request.cookies.get("stars_browser_session", "")
+            if request.headers.get("x-stars-manual") == "1" and not manual.owns(session):
+                raise HTTPException(409, "Manual control expired; take control again")
+            if manual.active() and not manual.owns(session):
                 raise HTTPException(409, "Another viewer holds manual control")
             return await perform(cmd)
     except (ValueError,TimeoutError) as exc:
