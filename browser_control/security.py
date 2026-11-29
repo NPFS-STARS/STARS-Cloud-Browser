@@ -60,12 +60,17 @@ def _sign(payload: str, key: str) -> str:
     return hmac.new(key.encode(), payload.encode(), hashlib.sha256).hexdigest()
 
 
+def _session_key(key: str, passkey: bool) -> str:
+    # Old viewer versions cannot accept passkey-derived session signatures.
+    return _sign("stars-passkey-session-v1", key) if passkey else key
+
+
 def issue_session(key: str, ttl: int = 28800, credential_tag: str | None = None) -> str:
     nonce = secrets.token_hex(16)
     if credential_tag is not None:
         nonce += "." + credential_tag
     payload = f"{int(time.time()) + ttl}:{nonce}"
-    return f"{payload}:{_sign(payload,key)}"
+    return f"{payload}:{_sign(payload,_session_key(key, credential_tag is not None))}"
 
 
 def verify_session(value: str | None, key: str) -> bool:
@@ -77,7 +82,7 @@ def verify_session(value: str | None, key: str) -> bool:
             return False
     except (ValueError, AttributeError):
         return False
-    if not hmac.compare_digest(_sign(f"{stamp}:{nonce}",key),signature):
+    if not hmac.compare_digest(_sign(f"{stamp}:{nonce}",_session_key(key, "." in nonce)),signature):
         return False
     if "." in nonce:
         from .passkeys import active_tag
