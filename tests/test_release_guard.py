@@ -2,6 +2,7 @@
 import datetime as dt
 from pathlib import Path
 import copy
+import json
 import pytest
 from scripts import release_guard as g
 
@@ -40,17 +41,17 @@ def test_preflight_digest_mismatch_stops_before_container(monkeypatch):
     with pytest.raises(g.Stop,match="digest mismatch"): g.preflight("stars-cloud-browser:new",NEW)
 
 def test_missing_independent_plan_cannot_mutate(monkeypatch):
-    def deny(path): raise g.Stop("No signed plan")
+    def deny(path): raise g.Stop("No approved plan")
     monkeypatch.setattr(g,"read_plan",deny)
     monkeypatch.setattr(g,"run",lambda *a,**k:pytest.fail("Unexpected host operation"))
-    with pytest.raises(g.Stop,match="No signed plan"): g.cutover(Path("unapproved.json"))
+    with pytest.raises(g.Stop,match="No approved plan"): g.cutover(Path("unapproved.json"))
 
 @pytest.mark.parametrize("failure",["none","boundary","guard"])
 def test_mocked_cutover_sequence(monkeypatch,tmp_path,failure):
     p=plan()
     root=tmp_path/"root";root.mkdir()
     security=root/"security";security.mkdir()
-    trust=security/"release-trust";trust.mkdir()
+    trust=security/"release-approvals";trust.mkdir()
     compose=root/"compose.yaml";compose.write_text("services:\n  browser:\n    image: "+p["old_tag"]+"\n")
     guard=security/"startup_guard.py";guard.write_text("IMAGE = '"+OLD+"'\ninspect('"+p["old_tag"]+"')\n")
     sec=security/"seccomp_profile.json";sec.write_text("{}")
@@ -68,7 +69,7 @@ def test_mocked_cutover_sequence(monkeypatch,tmp_path,failure):
             if failure=="guard": raise g.Stop("guard failed")
             current["State"]["Running"]=True
         return ""
-    monkeypatch.setattr(g,"ROOT",root);monkeypatch.setattr(g,"TRUST",trust)
+    monkeypatch.setattr(g,"ROOT",root);monkeypatch.setattr(g,"APPROVALS",trust)
     monkeypatch.setattr(g,"read_plan",lambda path:p)
     monkeypatch.setattr(g,"preflight",lambda *a:copy.deepcopy(current))
     monkeypatch.setattr(g,"image",lambda tag:{"Id":OLD if tag==p["old_tag"] else NEW,"Config":{"Labels":{"org.opencontainers.image.revision":p["revision"]}}})
@@ -90,3 +91,24 @@ def test_mocked_cutover_sequence(monkeypatch,tmp_path,failure):
         assert calls[-1]==("docker","compose","stop","browser")
         assert not current["State"]["Running"]
         if failure=="boundary":assert ("python3","security/startup_guard.py") not in calls
+
+def test_unsigned_protected_plan_and_blocked_runtime_gate(monkeypatch,tmp_path):
+    root=tmp_path/"root"; root.mkdir()
+    security=root/"security"; security.mkdir()
+    approvals=security/"release-approvals"; approvals.mkdir()
+    file=approvals/"plan.json"
+    p=plan()
+    file.write_text(json.dumps(p))
+    checked=[]
+    monkeypatch.setattr(g,"ROOT",root)
+    monkeypatch.setattr(g,"APPROVALS",approvals)
+    monkeypatch.setattr(g,"protected",lambda path,*a,**k:checked.append(path))
+    monkeypatch.setattr(g,"run",lambda *a,**k:pytest.fail("Unexpected subprocess"))
+    assert g.read_plan(file)==p
+    assert checked==[root,security,approvals,file]
+    p["gates"]["exact_artifact_runtime"]="blocked"
+    file.write_text(json.dumps(p))
+    with pytest.raises(g.Stop,match="incomplete"):
+        g.read_plan(file)
+    with pytest.raises(g.Stop,match="protected release-approvals"):
+        g.read_plan(tmp_path/"untrusted.json")
