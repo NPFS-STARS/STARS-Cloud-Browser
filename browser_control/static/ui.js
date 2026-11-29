@@ -6,6 +6,11 @@ let viewport = { width: 1280, height: 800 };
 let pollTimer;
 let wantLive = true;
 let liveConnected = false;
+let manualOwned = false;
+let manualTimer;
+let manualBusy = false;
+let gesture = null;
+let scrollQueue = Promise.resolve();
 
 async function api(path, options = {}) {
   const res = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...options });
@@ -46,10 +51,11 @@ async function refresh() {
     tabs.value = String(data.tab);
     $('viewport').textContent = data.view_mode === 'compact' ? 'Compact' : 'Desktop';
     const remaining = Math.max(0, Number(data.mcp_grant_remaining) || 0);
+    if (manualOwned && !data.manual_owned) finishManualUI();
     const unattended = data.mcp_unattended === true;
     document.documentElement.dataset.aiGrant = unattended || remaining > 0 ? 'active' : 'locked';
     $('grantStatus').textContent = unattended ? 'Unattended · until revoked' : remaining > 0 ? ('Enabled · ' + Math.ceil(remaining / 60) + ' min remaining') : 'Locked · permission required';
-    $('aiPill').textContent = unattended ? 'AI unattended' : remaining > 0 ? 'AI enabled' : 'AI locked';
+    $('aiPill').textContent = data.manual_active ? 'Manual control' : unattended ? 'AI unattended' : remaining > 0 ? 'AI enabled' : 'AI locked';
     $('resumeUnattended').hidden = !data.mcp_unattended_configured || unattended;
     showStatus(`${data.title || 'New tab'} · ${data.url}`);
     if (!liveConnected) {
@@ -68,7 +74,12 @@ const bind = (id, op, args = () => ({})) => $(id).addEventListener('click', () =
 bind('back','back'); bind('forward','forward'); bind('refresh','reload');
 bind('go','navigate', () => ({ url:$('url').value }));
 bind('new','tab_new'); bind('close','tab_close');
-bind('send','type', () => ({ text:$('typing').value }));
+$('send').addEventListener('click', async () => {
+  const text = $('typing').value;
+  if (!text) return;
+  try { await command('type', {text}); $('typing').value = ''; await refresh(); }
+  catch (err) { showStatus(err.message); }
+});
 bind('enter','press', () => ({ key:'Enter' }));
 bind('tab','press', () => ({ key:'Tab' }));
 bind('bksp','press', () => ({ key:'Backspace' }));
@@ -178,12 +189,95 @@ $('stageFile').addEventListener('click', async () => {
   } catch (err) { showStatus(`Upload error: ${err.message}`); }
 });
 
-$('screen').addEventListener('click', event => {
+function remotePoint(event) {
   const r = $('screen').getBoundingClientRect();
-  if (!r.width || !r.height) return;
-  execute('click', { x: (event.clientX - r.left) * viewport.width / r.width,
-                     y: (event.clientY - r.top) * viewport.height / r.height });
+  if (!r.width || !r.height) return null;
+  const scale = Math.min(r.width / viewport.width, r.height / viewport.height);
+  const w = viewport.width * scale, h = viewport.height * scale;
+  const x = (event.clientX - r.left - (r.width - w)/2) / scale;
+  const y = (event.clientY - r.top - (r.height - h)/2) / scale;
+  if (x < 0 || y < 0 || x >= viewport.width || y >= viewport.height) return null;
+  return {x, y};
+}
+$('screen').addEventListener('click', event => {
+  if (manualOwned) return;
+  const point = remotePoint(event);
+  if (point) execute('click', point);
 });
+$('screen').addEventListener('pointerdown', event => {
+  if (!manualOwned || !event.isPrimary) return;
+  const point = remotePoint(event);
+  if (!point) return;
+  event.preventDefault();
+  $('screen').setPointerCapture(event.pointerId);
+  gesture = {id:event.pointerId, x:event.clientX, y:event.clientY, point};
+});
+$('screen').addEventListener('pointerup', event => {
+  if (!gesture || gesture.id !== event.pointerId) return;
+  const g = gesture; gesture = null;
+  if (!manualOwned) return;
+  const dy = g.y - event.clientY, dx = g.x - event.clientX;
+  if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) {
+    const scale = Math.min($('screen').clientWidth / viewport.width, $('screen').clientHeight / viewport.height);
+    const amount = Math.max(-1600, Math.min(1600, Math.round(dy / scale)));
+    scrollQueue = scrollQueue.then(() => manualOwned && execute('scroll', {...g.point,dy:amount}));
+  } else if (Math.abs(dx) < 12 && Math.abs(dy) < 12) execute('click', g.point);
+});
+$('screen').addEventListener('pointercancel', () => { gesture = null; });
+$('screen').addEventListener('wheel', event => {
+  if (!manualOwned) return;
+  const point = remotePoint(event);
+  if (!point) return;
+  event.preventDefault();
+  const dy = Math.max(-1600, Math.min(1600, Math.round(event.deltaY)));
+  scrollQueue = scrollQueue.then(() => manualOwned && execute('scroll', {...point,dy}));
+}, {passive:false});
+async function manualAction(action) {
+  return (await api('/api/manual', {method:'POST',headers:{'Content-Type':'application/json','X-STARS-BROWSER-UI':'1'},body:JSON.stringify({action})})).json();
+}
+function finishManualUI() {
+  manualOwned = false;
+  clearInterval(manualTimer);
+  gesture = null;
+  delete document.documentElement.dataset.manual;
+  delete document.documentElement.dataset.keyboard;
+  $('manualToolbar').hidden = true;
+  $('typing').blur();
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+$('takeControl').addEventListener('click', async () => {
+  if (manualBusy || manualOwned) return;
+  manualBusy = true;
+  // Must request native fullscreen while this trusted click is active.
+  if (document.documentElement.requestFullscreen && !document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
+  try {
+    const state = await manualAction('take');
+    if (!state.manual_owned) throw new Error('Manual lease not granted');
+    manualOwned = true;
+    document.documentElement.dataset.manual = 'active';
+    $('manualToolbar').hidden = false;
+    manualTimer = setInterval(async () => {
+      if (document.hidden || !manualOwned) return;
+      try { await manualAction('renew'); }
+      catch (err) { finishManualUI(); showStatus(err.message); }
+    }, 25000);
+    await refresh();
+  } catch (err) { finishManualUI(); showStatus(err.message); }
+  finally { manualBusy = false; }
+});
+$('releaseControl').addEventListener('click', async () => {
+  if (manualBusy) return;
+  manualBusy = true;
+  try { await manualAction('release'); finishManualUI(); await refresh(); }
+  catch(err) { showStatus(err.message); }
+  finally { manualBusy = false; }
+});
+$('manualKeyboard').addEventListener('click', () => {
+  const root = document.documentElement;
+  if (root.dataset.keyboard === 'open') { delete root.dataset.keyboard; $('typing').blur(); }
+  else { root.dataset.keyboard = 'open'; $('typing').focus({preventScroll:true}); }
+});
+$('manualCompact').addEventListener('click', () => execute('viewport', {mode:$('viewport').textContent === 'Desktop' ? 'compact':'desktop'}));
 $('pageText').addEventListener('click', async () => {
   try { $('screenText').textContent = await (await api('/api/snapshot')).text(); $('textDialog').showModal(); }
   catch (err) { showStatus(`Error: ${err.message}`); }
