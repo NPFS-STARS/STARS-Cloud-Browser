@@ -74,6 +74,7 @@ def test_mocked_cutover_sequence(monkeypatch,tmp_path,failure):
     monkeypatch.setattr(g,"preflight",lambda *a:copy.deepcopy(current))
     monkeypatch.setattr(g,"image",lambda tag:{"Id":OLD if tag==p["old_tag"] else NEW,"Config":{"Labels":{"org.opencontainers.image.revision":p["revision"]}}})
     monkeypatch.setattr(g,"container",lambda:copy.deepcopy(current))
+    monkeypatch.setattr(g,"verify_baseline",lambda c:None)
     monkeypatch.setattr(g,"boundary",lambda c:"bad" if failure=="boundary" and c["Image"]==NEW else "same")
     monkeypatch.setattr(g,"protected",lambda *a,**k:None)
     monkeypatch.setattr(g,"checkpoint",lambda p:root)
@@ -85,11 +86,13 @@ def test_mocked_cutover_sequence(monkeypatch,tmp_path,failure):
     if failure=="none":
         g.cutover(trust/"synthetic.json")
         assert current["State"]["Running"]
+        assert json.loads((trust/"cutover.pending.json").read_text())["phase"]=="local-checks-passed-external-acceptance-pending"
         assert calls.index(("python3","security/firewall.py","--check")) < calls.index(("python3","security/startup_guard.py"))
     else:
         with pytest.raises(g.Stop):g.cutover(trust/"synthetic.json")
         assert calls[-1]==("docker","compose","stop","browser")
         assert not current["State"]["Running"]
+        assert json.loads((trust/"cutover.pending.json").read_text())["phase"]=="failure-stopped"
         if failure=="boundary":assert ("python3","security/startup_guard.py") not in calls
 
 def test_unsigned_protected_plan_and_blocked_runtime_gate(monkeypatch,tmp_path):
@@ -197,3 +200,72 @@ def test_config_checkpoint_is_not_full_backup(monkeypatch,tmp_path,capsys):
         g.config_checkpoint("stars-cloud-browser:new",NEW,"fixture")
     with pytest.raises(g.Stop,match="Invalid checkpoint"):
         g.config_checkpoint("stars-cloud-browser:new",NEW,"../outside")
+
+def reference_container():
+    return {"Config":{"User":"10001:10001","Labels":{
+        "com.docker.compose.project":"stars-cloud-browser",
+        "com.docker.compose.service":"browser",
+        "com.docker.compose.project.config_files":str(g.ROOT/"compose.yaml"),
+        "com.docker.compose.project.working_dir":str(g.ROOT)}},
+        "HostConfig":{"ReadonlyRootfs":True,"Privileged":False,"CapAdd":None,
+          "RestartPolicy":{"Name":"no"},"PortBindings":{"8811/tcp":[{"HostIp":"127.0.0.1","HostPort":"8811"}]},
+          "CapDrop":["ALL"],"SecurityOpt":["no-new-privileges:true",'seccomp={"defaultAction":"SCMP_ACT_ERRNO"}'],
+          "NetworkMode":g.NETWORK,"IpcMode":"private","Memory":1258291200,
+          "PidsLimit":160,"NanoCpus":1250000000,"ShmSize":268435456},
+        "NetworkSettings":{"Networks":{g.NETWORK:{}}},
+        "Mounts":[{"Type":"volume","Name":name,"Destination":dest,"RW":True} for name,dest in g.VOLUMES]}
+
+@pytest.mark.parametrize("field,value",[
+    ("Privileged",True),("CapAdd",["SYS_ADMIN"]),("Memory",0),("PidsLimit",0),
+    ("NanoCpus",0),("NetworkMode","host"),("PidMode","host"),("IpcMode","host"),
+    ("PublishAllPorts",True),("SecurityOpt",["no-new-privileges:true","seccomp=unconfined"]),
+    ("Devices",[{"PathOnHost":"/dev/sda"}]),("DeviceRequests",[{}])])
+def test_baseline_rejects_unsafe_settings(field,value):
+    c=reference_container()
+    g.verify_baseline(c)
+    c["HostConfig"][field]=value
+    with pytest.raises(g.Stop):g.verify_baseline(c)
+
+def test_baseline_rejects_extra_mount_and_network():
+    c=reference_container()
+    c["Mounts"].append({"Type":"bind","Destination":"/var/run/docker.sock","RW":True})
+    with pytest.raises(g.Stop,match="storage"):g.verify_baseline(c)
+    c=reference_container()
+    c["NetworkSettings"]["Networks"]["extra"]={}
+    with pytest.raises(g.Stop,match="network"):g.verify_baseline(c)
+
+def test_duplicate_json_keys_rejected():
+    with pytest.raises(g.Stop,match="Duplicate"):
+        json.loads('{"approved":false,"approved":true}',object_pairs_hook=g.unique_keys)
+
+def test_pending_journal_prevents_new_cutover(monkeypatch,tmp_path):
+    monkeypatch.setattr(g,"APPROVALS",tmp_path)
+    monkeypatch.setattr(g,"read_plan",lambda path:plan())
+    (tmp_path/"cutover.pending.json").write_text("{}")
+    monkeypatch.setattr(g,"preflight",lambda *a:pytest.fail("Unresolved cutover must block before preflight"))
+    with pytest.raises(g.Stop,match="Pending cutover journal"):g.cutover(tmp_path/"plan.json")
+
+def test_journal_intent_is_exclusive_and_durable(monkeypatch,tmp_path,capsys):
+    monkeypatch.setattr(g,"APPROVALS",tmp_path)
+    monkeypatch.setattr(g,"protected",lambda *a,**k:None)
+    p=plan()
+    r=g.begin_journal(p)
+    assert json.loads(g.pending_path().read_text())["phase"]=="maintenance-intent"
+    assert g.pending_path().stat().st_mode & 0o077==0
+    with pytest.raises(FileExistsError):g.begin_journal(p)
+    g.advance_journal(r,"startup-intent")
+    assert json.loads(g.pending_path().read_text())["phase"]=="startup-intent"
+    g.journal_status()
+    assert "startup-intent" in capsys.readouterr().out
+
+def test_subprocess_does_not_inherit_docker_overrides(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setenv("DOCKER_HOST","tcp://bad.example:2375")
+    monkeypatch.setenv("COMPOSE_FILE","/tmp/wrong.yaml")
+    def runner(args,**kw):
+        assert kw["env"]["DOCKER_HOST"]=="unix:///var/run/docker.sock"
+        assert kw["env"]["COMPOSE_FILE"]=="/opt/stars-cloud-browser/compose.yaml"
+        assert "HTTP_PROXY" not in kw["env"]
+        return SimpleNamespace(stdout="")
+    monkeypatch.setattr(g.subprocess,"run",runner)
+    g.run("docker","version")
