@@ -13,10 +13,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     XDG_CONFIG_HOME=/data/profile/.config
 
 # Install ONLY distro Chromium and required CA/fonts; Debian supplies native libs.
-# --no-install-recommends avoids desktop UI, printing stack, and extra browsers.
+# Xvfb is a local-only optional graphical display. No VNC or public debugging port.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-       chromium ca-certificates fonts-liberation \
+       chromium ca-certificates fonts-liberation xvfb xauth \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* \
     && groupadd -g 10001 browser \
     && useradd -u 10001 -g browser -d /home/browser -M -s /usr/sbin/nologin browser \
@@ -29,4 +29,4 @@ COPY --chown=browser:browser browser_control /app/browser_control
 
 USER 10001:10001
 EXPOSE 8811
-CMD ["python", "-m", "uvicorn", "browser_control.service:app", "--host", "0.0.0.0", "--port", "8811", "--no-access-log", "--workers", "1"]
+CMD ["python", "-m", "browser_control.entrypoint"]
