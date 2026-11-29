@@ -16,6 +16,7 @@ from .transfers import MAX_FILE_BYTES
 from .security import check_configuration, issue_session, require_ui, require_mcp
 from .pairing import pairing, LIFETIME_SECONDS
 from .passkeys import router as passkey_router, set_recovery_cookie
+from . import ai_policy
 
 controller = BrowserController()
 STATIC = Path(__file__).parent / "static"
@@ -316,7 +317,7 @@ async def write_grant(request:Request):
     if not isinstance(data,dict): raise HTTPException(400,"Invalid request")
     try: controller.allow_mcp_write(data.get("seconds"))
     except ValueError as exc: raise HTTPException(400,str(exc)) from exc
-    return {"remaining":controller.mcp_grant_remaining()}
+    return {"remaining":controller.mcp_grant_remaining(), "unattended":ai_policy.unattended()}
 
 @app.get("/api/live", dependencies=[Depends(require_ui)])
 async def live_view(request: Request, fps: int = 2):
