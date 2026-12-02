@@ -30,5 +30,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends nginx novnc web
     && /usr/bin/websockify --help | grep -q -- '--unix-target' \
     && test -r /usr/share/novnc/vnc.html
 COPY personal/gateway.py personal/nginx.conf.in /opt/stars-personal/
+COPY personal/index.html personal/stars-personal.css /usr/share/novnc/
 USER 10002:10001
 ENTRYPOINT ["python", "/opt/stars-personal/gateway.py"]
