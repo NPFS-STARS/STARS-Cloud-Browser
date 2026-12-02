@@ -6,6 +6,8 @@ services:
       context: .
       dockerfile: personal/Dockerfile
       target: desktop
+      args:
+        STARS_INSTALL_CHROME: ${STARS_INSTALL_CHROME:-0}
     image: stars-personal-desktop:0.8.0-dev1
     init: true
     restart: "no"
