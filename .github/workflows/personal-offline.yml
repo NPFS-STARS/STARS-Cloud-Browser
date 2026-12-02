@@ -14,6 +14,9 @@ on:
       - 'security/seccomp_profile.json'
       - '.github/workflows/personal-offline.yml'
   workflow_dispatch:
+concurrency:
+  group: personal-offline-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -23,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [chromium, firefox]
+        engine: [chromium, firefox, chrome]
     steps:
       - uses: actions/checkout@v4
       - name: Source policies
@@ -34,6 +37,7 @@ jobs:
       - name: Build and start isolated offline candidate
         env:
           STARS_PERSONAL_ENGINE: ${{ matrix.engine }}
+          STARS_INSTALL_CHROME: ${{ matrix.engine == 'chrome' && '1' || '0' }}
           STARS_PERSONAL_ORIGIN: http://127.0.0.1:8812
           STARS_TEST_PASSWORD: offline-ci-only-not-a-production-secret
         run: |
