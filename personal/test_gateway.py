@@ -9,7 +9,7 @@ spec.loader.exec_module(gateway)
 
 class GatewayPolicyTests(unittest.TestCase):
     def test_valid_origins(self):
-        for origin in ("http://127.0.0.1:8812", "https://host.example.ts.net:10001", "https://host.example.ts.net:10002", "https://host.example.ts.net"):
+        for origin in ("http://127.0.0.1:8812", "http://127.0.0.1:8813", "https://host.example.ts.net:10001", "https://host.example.ts.net:10002", "https://host.example.ts.net"):
             self.assertEqual(gateway.validate_origin(origin), origin.split("://")[1])
 
     def test_invalid_origins(self):
