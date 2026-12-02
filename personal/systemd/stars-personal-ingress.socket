@@ -1,0 +1,12 @@
+[Unit]
+Description=STARS offline personal browser loopback ingress
+ConditionPathIsSocket=/run/stars-personal-ingress/http.sock
+
+[Socket]
+ListenStream=127.0.0.1:8813
+NoDelay=true
+MaxConnections=8
+SocketMode=0600
+
+[Install]
+# Intentionally not enabled at boot for an offline canary.

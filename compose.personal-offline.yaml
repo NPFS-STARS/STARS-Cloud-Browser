@@ -1,0 +1,63 @@
+# Explicitly offline candidate. NOT a production deployment or general web browser yet.
+name: stars-personal-offline
+services:
+  desktop:
+    build:
+      context: .
+      dockerfile: personal/Dockerfile
+      target: desktop
+      args:
+        STARS_INSTALL_CHROME: ${STARS_INSTALL_CHROME:-0}
+    image: stars-personal-desktop:0.8.0-dev1
+    init: true
+    restart: "no"
+    user: "10001:10001"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./personal/seccomp-desktop.json
+    mem_limit: 1100m
+    cpus: 1.0
+    pids_limit: 180
+    shm_size: 256m
+    tmpfs:
+      - /tmp:size=192m,mode=1777,nosuid,nodev
+    environment:
+      STARS_PERSONAL_ENGINE: ${STARS_PERSONAL_ENGINE:-chromium}
+      STARS_PERSONAL_OFFLINE_PROBE: "1"
+    volumes:
+      - personal-profile:/data/personal
+      - personal-rfb:/run/stars-personal
+  gateway:
+    build:
+      context: .
+      dockerfile: personal/Dockerfile
+      target: gateway
+    image: stars-personal-gateway:0.8.0-dev1
+    init: true
+    restart: "no"
+    user: "10002:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 40
+    tmpfs:
+      - /tmp:size=32m,mode=1777,nosuid,nodev
+    environment:
+      STARS_PERSONAL_ORIGIN: ${STARS_PERSONAL_ORIGIN:-http://127.0.0.1:8812}
+    secrets: [personal_auth]
+    volumes:
+      - personal-rfb:/run/stars-personal:ro
+    network_mode: none
+    depends_on: [desktop]
+volumes:
+  personal-profile:
+  personal-rfb:
+secrets:
+  personal_auth:
+    file: ${STARS_PERSONAL_AUTH_FILE:?set an independent protected bcrypt htpasswd file}

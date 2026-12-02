@@ -1,0 +1,72 @@
+name: Personal desktop offline acceptance
+on:
+  push:
+    branches: ['feature/v080-personal-desktop']
+    paths:
+      - 'personal/**'
+      - 'compose.personal-offline.yaml'
+      - 'compose.personal-ingress-canary.yaml'
+      - 'security/seccomp_profile.json'
+      - '.github/workflows/personal-offline.yml'
+  pull_request:
+    paths:
+      - 'personal/**'
+      - 'compose.personal-offline.yaml'
+      - 'compose.personal-ingress-canary.yaml'
+      - 'security/seccomp_profile.json'
+      - '.github/workflows/personal-offline.yml'
+  workflow_dispatch:
+concurrency:
+  group: personal-offline-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, firefox, chrome]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Source policies
+        run: |
+          python3 -m unittest discover -s personal -p 'test_*.py' -v
+          bash -n personal/desktop.sh
+          python3 -m compileall -q personal
+      - name: Build and start isolated offline candidate
+        env:
+          STARS_PERSONAL_ENGINE: ${{ matrix.engine }}
+          STARS_INSTALL_CHROME: ${{ matrix.engine == 'chrome' && '1' || '0' }}
+          STARS_PERSONAL_ORIGIN: http://127.0.0.1:8812
+          STARS_TEST_PASSWORD: offline-ci-only-not-a-production-secret
+        run: |
+          set -eu
+          command -v htpasswd >/dev/null || sudo apt-get install -y apache2-utils
+          export STARS_PERSONAL_AUTH_FILE="$RUNNER_TEMP/personal-auth"
+          htpasswd -cbBC 12 "$STARS_PERSONAL_AUTH_FILE" owner "$STARS_TEST_PASSWORD"
+          python3 -c 'from pathlib import Path; from personal.gateway import validate_auth; import os; validate_auth(Path(os.environ["STARS_PERSONAL_AUTH_FILE"]).read_text())'
+          sudo chown 10002:10001 "$STARS_PERSONAL_AUTH_FILE"
+          sudo chmod 0400 "$STARS_PERSONAL_AUTH_FILE"
+          printf 'STARS_PERSONAL_AUTH_FILE=%s\n' "$STARS_PERSONAL_AUTH_FILE" >> "$GITHUB_ENV"
+          docker compose -f compose.personal-offline.yaml config -q
+          docker compose -f compose.personal-offline.yaml -f compose.personal-ingress-canary.yaml config -q
+          docker compose -f compose.personal-offline.yaml build
+          docker compose -f compose.personal-offline.yaml up -d --no-build
+          id=$(docker compose -f compose.personal-offline.yaml ps -q desktop)
+          test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$id")" = none
+          test "$(docker inspect -f '{{.HostConfig.Privileged}}' "$id")" = false
+          gateway=$(docker compose -f compose.personal-offline.yaml ps -q gateway)
+          test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$gateway")" = none
+          test -z "$(docker port "$gateway")"
+          docker compose -f compose.personal-offline.yaml exec -T -e STARS_TEST_PASSWORD gateway python /opt/stars-personal/acceptance.py
+          docker compose -f compose.personal-offline.yaml ps
+          docker compose -f compose.personal-offline.yaml exec -T desktop sh -c 'test "$(id -u)" = 10001 && XAUTHORITY=/tmp/stars-xauthority xdpyinfo -display :99 >/dev/null'
+          docker compose -f compose.personal-offline.yaml exec -T desktop sh -ec 'export XAUTHORITY=/tmp/stars-xauthority; for i in $(seq 1 30); do xdotool search --onlyvisible --name "STARS Offline Rendering PASS" >/dev/null 2>&1 && exit 0; sleep 1; done; echo "Browser did not render the scripted local fixture"; exit 1' 
+      - name: Cleanup disposable candidate
+        if: always()
+        run: |
+          docker compose -f compose.personal-offline.yaml logs --tail=40 || true
+          docker compose -f compose.personal-offline.yaml down -v || true

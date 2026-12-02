@@ -1,0 +1,14 @@
+# Optional OFFLINE host-access canary. Never add Internet access here.
+# Apply together with compose.personal-offline.yaml, after preparing the
+# independent host socket directory and checking the proposed port is free.
+services:
+  gateway:
+    environment:
+      STARS_PERSONAL_ORIGIN: http://127.0.0.1:8813
+      STARS_PERSONAL_UNIX_INGRESS: "1"
+    volumes:
+      - type: bind
+        source: /run/stars-personal-ingress
+        target: /run/stars-personal-ingress
+        bind:
+          create_host_path: false
