@@ -1,0 +1,23 @@
+[Unit]
+Description=STARS personal browser Unix socket relay
+Requires=stars-personal-ingress.socket
+After=stars-personal-ingress.socket
+
+[Service]
+Type=notify
+ExecStart=/lib/systemd/systemd-socket-proxyd --exit-idle-time=5min /run/stars-personal-ingress/http.sock
+User=10002
+Group=10001
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=true
+LockPersonality=true
