@@ -17,9 +17,9 @@ def validate_origin(value):
     p = urlsplit(value)
     if (p.scheme != "https" or p.username or p.password or p.path or p.query or p.fragment
             or not re.fullmatch(r"[a-z0-9.-]+\.ts\.net", p.hostname or "")
-            or p.port not in (None, 443, 10001) or value != "https://" + p.netloc):
+            or p.port not in (None, 443, 10001, 10002) or value != "https://" + p.netloc):
         raise ValueError("Require an exact Tailnet HTTPS origin or the offline loopback origin")
-    if p.netloc not in (p.hostname, p.hostname + ":443", p.hostname + ":10001"):
+    if p.netloc not in (p.hostname, p.hostname + ":443", p.hostname + ":10001", p.hostname + ":10002"):
         raise ValueError("Invalid canonical host")
     return p.netloc
 
