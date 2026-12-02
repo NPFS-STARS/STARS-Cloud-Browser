@@ -5,12 +5,13 @@ import os
 import socket
 import time
 
-HOST = "127.0.0.1:8812"
+HOST = os.environ.get("STARS_TEST_HOST", "127.0.0.1:8812")
+PORT = int(os.environ.get("STARS_TEST_PORT", "8080"))
 ORIGIN = "http://" + HOST
 AUTH = "Basic " + base64.b64encode(("owner:" + os.environ["STARS_TEST_PASSWORD"]).encode()).decode()
 
 def get(path, auth=None, extra=None):
-    c = http.client.HTTPConnection("127.0.0.1", 8080, timeout=5)
+    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=5)
     headers = {"Host": HOST}
     if auth:
         headers["Authorization"] = auth
@@ -23,7 +24,7 @@ def get(path, auth=None, extra=None):
         c.close()
 
 def websocket(auth, origin):
-    s = socket.create_connection(("127.0.0.1", 8080), timeout=10)
+    s = socket.create_connection(("127.0.0.1", PORT), timeout=10)
     try:
         key = base64.b64encode(os.urandom(16)).decode()
         auth_header = "" if auth is None else "Authorization: " + auth + "\r\n"
