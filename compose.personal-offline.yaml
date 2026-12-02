@@ -24,6 +24,7 @@ services:
       - /tmp:size=192m,mode=1777,nosuid,nodev
     environment:
       STARS_PERSONAL_ENGINE: ${STARS_PERSONAL_ENGINE:-chromium}
+      STARS_PERSONAL_OFFLINE_PROBE: "1"
     volumes:
       - personal-profile:/data/personal
       - personal-rfb:/run/stars-personal
