@@ -1,5 +1,12 @@
 name: Personal desktop offline acceptance
 on:
+  push:
+    branches: ['feature/v080-personal-desktop']
+    paths:
+      - 'personal/**'
+      - 'compose.personal-offline.yaml'
+      - 'security/seccomp_profile.json'
+      - '.github/workflows/personal-offline.yml'
   pull_request:
     paths:
       - 'personal/**'
@@ -45,7 +52,7 @@ jobs:
           test "$(docker inspect -f '{{.HostConfig.Privileged}}' "$id")" = false
           python3 personal/acceptance.py
           docker compose -f compose.personal-offline.yaml ps
-          docker compose -f compose.personal-offline.yaml exec -T desktop sh -c 'test "$(id -u)" = 10001 && xdpyinfo -display :99 >/dev/null' 
+          docker compose -f compose.personal-offline.yaml exec -T desktop sh -c 'test "$(id -u)" = 10001 && XAUTHORITY=/tmp/stars-xauthority xdpyinfo -display :99 >/dev/null' 
       - name: Cleanup disposable candidate
         if: always()
         run: |
