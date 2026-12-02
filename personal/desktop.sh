@@ -27,17 +27,21 @@ done
 xdpyinfo >/dev/null
 openbox --sm-disable & pids+=("$!")
 # RFB is loopback-only inside the desktop container. No clipboard/file-transfer or remote-control channel.
-x11vnc -norc -display "$DISPLAY" -auth "$XAUTHORITY" -localhost -no6 -rfbport 5900 -nopw -forever -nevershared -dontdisconnect -input KMB -noclipboard -nosetclipboard -noremote -novncconnect & pids+=("$!")
+x11vnc -norc -display "$DISPLAY" -auth "$XAUTHORITY" -localhost -no6 -listen 127.0.0.1 -rfbport 5900 -nopw -forever -nevershared -dontdisconnect -input KMB -noclipboard -nosetclipboard -noremote -novncconnect & pids+=("$!")
 # Only the dedicated gateway can read this socket volume; it never mounts the browser profile.
 socat UNIX-LISTEN:/run/stars-personal/rfb.sock,fork,mode=0660 TCP4:127.0.0.1:5900 & pids+=("$!")
+start_url=about:blank
+if [[ "${STARS_PERSONAL_OFFLINE_PROBE:-0}" == 1 ]]; then
+    start_url=file:///opt/stars-personal/offline-probe.html
+fi
 case "${STARS_PERSONAL_ENGINE:-chromium}" in
     chromium)
         mkdir -p /data/personal/chromium
-        chromium --user-data-dir=/data/personal/chromium --start-maximized about:blank &
+        chromium --user-data-dir=/data/personal/chromium --start-maximized "$start_url" &
         ;;
     firefox)
         mkdir -p /data/personal/firefox
-        firefox-esr --no-remote --profile /data/personal/firefox about:blank &
+        firefox-esr --no-remote --profile /data/personal/firefox "$start_url" &
         ;;
     *) echo "Unsupported personal browser engine" >&2; exit 1 ;;
 esac
