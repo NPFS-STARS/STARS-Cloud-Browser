@@ -39,6 +39,11 @@ case "${STARS_PERSONAL_ENGINE:-chromium}" in
         mkdir -p /data/personal/chromium
         chromium --user-data-dir=/data/personal/chromium --start-maximized "$start_url" &
         ;;
+    chrome)
+        command -v google-chrome-stable >/dev/null
+        mkdir -p /data/personal/chrome
+        google-chrome-stable --user-data-dir=/data/personal/chrome --start-maximized "$start_url" &
+        ;;
     firefox)
         mkdir -p /data/personal/firefox
         firefox-esr --no-remote --profile /data/personal/firefox "$start_url" &
