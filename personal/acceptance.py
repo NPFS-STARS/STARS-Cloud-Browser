@@ -10,7 +10,7 @@ ORIGIN = "http://" + HOST
 AUTH = "Basic " + base64.b64encode(("owner:" + os.environ["STARS_TEST_PASSWORD"]).encode()).decode()
 
 def get(path, auth=None, extra=None):
-    c = http.client.HTTPConnection("127.0.0.1", 8812, timeout=5)
+    c = http.client.HTTPConnection("127.0.0.1", 8080, timeout=5)
     headers = {"Host": HOST}
     if auth:
         headers["Authorization"] = auth
@@ -23,7 +23,7 @@ def get(path, auth=None, extra=None):
         c.close()
 
 def websocket(auth, origin):
-    s = socket.create_connection(("127.0.0.1", 8812), timeout=10)
+    s = socket.create_connection(("127.0.0.1", 8080), timeout=10)
     try:
         key = base64.b64encode(os.urandom(16)).decode()
         auth_header = "" if auth is None else "Authorization: " + auth + "\r\n"
@@ -51,15 +51,17 @@ def websocket(auth, origin):
         s.close()
 
 def main():
-    for _ in range(90):
+    last = None
+    for _ in range(45):
         try:
-            if get("/")[0] == 401:
+            last = get("/")[0]
+            if last == 401:
                 break
-        except (OSError, http.client.HTTPException):
-            pass
+        except (OSError, http.client.HTTPException) as exc:
+            last = type(exc).__name__
         time.sleep(1)
     else:
-        raise RuntimeError("Gateway did not become ready")
+        raise RuntimeError(f"Gateway did not become ready; last probe={last}")
     assert get("/")[0] == 401
     assert get("/vnc.html", "Basic eA==")[0] == 401
     assert get("/vnc.html", AUTH)[0] == 200
