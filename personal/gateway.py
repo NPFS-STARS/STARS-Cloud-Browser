@@ -12,8 +12,8 @@ SOCKET = Path("/run/stars-personal/rfb.sock")
 
 def validate_origin(value):
     # HTTP is permitted solely for an SSH-forwarded offline staging viewer.
-    if value == "http://127.0.0.1:8812":
-        return "127.0.0.1:8812"
+    if value in ("http://127.0.0.1:8812", "http://127.0.0.1:8813"):
+        return value.split("://", 1)[1]
     p = urlsplit(value)
     if (p.scheme != "https" or p.username or p.password or p.path or p.query or p.fragment
             or not re.fullmatch(r"[a-z0-9.-]+\.ts\.net", p.hostname or "")
@@ -35,7 +35,18 @@ def main():
     validate_auth(AUTH.read_text(encoding="utf-8"))
     template = Path("/opt/stars-personal/nginx.conf.in").read_text()
     conf = Path("/tmp/stars-nginx.conf")
-    conf.write_text(template.replace("@ORIGIN@", origin).replace("@HOST@", host))
+    ingress = os.environ.get("STARS_PERSONAL_UNIX_INGRESS", "0")
+    if ingress not in ("0", "1"):
+        raise ValueError("Invalid ingress mode")
+    listener = ""
+    if ingress == "1":
+        directory = Path("/run/stars-personal-ingress")
+        if not directory.is_dir() or directory.is_symlink() or directory.stat().st_uid != os.getuid() or directory.stat().st_mode & 0o077:
+            raise RuntimeError("Unsafe dedicated ingress directory")
+        if (directory / "http.sock").exists():
+            raise RuntimeError("Existing ingress socket; stop and review ownership before cleanup")
+        listener = "listen unix:/run/stars-personal-ingress/http.sock;"
+    conf.write_text(template.replace("@ORIGIN@", origin).replace("@HOST@", host).replace("@UNIX_LISTENER@", listener))
     for _ in range(100):
         if SOCKET.is_socket():
             break
