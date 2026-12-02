@@ -63,6 +63,10 @@ def main():
     assert get("/")[0] == 401
     assert get("/vnc.html", "Basic eA==")[0] == 401
     assert get("/vnc.html", AUTH)[0] == 200
+    status, page = get("/", AUTH)
+    assert status == 200 and b"Open desktop" in page
+    assert get("/stars-personal.css")[0] == 401
+    assert get("/stars-personal.css", AUTH)[0] == 200
     assert get("/vnc.html", AUTH, {"Host": "unapproved.example"})[0] == 421
     assert get("/mcp", AUTH)[0] == 404
     assert websocket(None, ORIGIN) == 401
