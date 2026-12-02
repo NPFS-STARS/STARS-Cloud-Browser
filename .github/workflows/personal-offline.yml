@@ -40,7 +40,8 @@ jobs:
           set -eu
           command -v htpasswd >/dev/null || sudo apt-get install -y apache2-utils
           export STARS_PERSONAL_AUTH_FILE="$RUNNER_TEMP/personal-auth"
-          htpasswd -nbBC 12 owner "$STARS_TEST_PASSWORD" > "$STARS_PERSONAL_AUTH_FILE"
+          htpasswd -cbBC 12 "$STARS_PERSONAL_AUTH_FILE" owner "$STARS_TEST_PASSWORD"
+          python3 -c 'from pathlib import Path; from personal.gateway import validate_auth; import os; validate_auth(Path(os.environ["STARS_PERSONAL_AUTH_FILE"]).read_text())'
           sudo chown 10002:10001 "$STARS_PERSONAL_AUTH_FILE"
           sudo chmod 0400 "$STARS_PERSONAL_AUTH_FILE"
           printf 'STARS_PERSONAL_AUTH_FILE=%s\n' "$STARS_PERSONAL_AUTH_FILE" >> "$GITHUB_ENV"
@@ -52,7 +53,8 @@ jobs:
           test "$(docker inspect -f '{{.HostConfig.Privileged}}' "$id")" = false
           python3 personal/acceptance.py
           docker compose -f compose.personal-offline.yaml ps
-          docker compose -f compose.personal-offline.yaml exec -T desktop sh -c 'test "$(id -u)" = 10001 && XAUTHORITY=/tmp/stars-xauthority xdpyinfo -display :99 >/dev/null' 
+          docker compose -f compose.personal-offline.yaml exec -T desktop sh -c 'test "$(id -u)" = 10001 && XAUTHORITY=/tmp/stars-xauthority xdpyinfo -display :99 >/dev/null'
+          docker compose -f compose.personal-offline.yaml exec -T desktop sh -ec 'export XAUTHORITY=/tmp/stars-xauthority; for i in $(seq 1 30); do xdotool search --onlyvisible --name "STARS Offline Rendering PASS" >/dev/null 2>&1 && exit 0; sleep 1; done; echo "Browser did not render the scripted local fixture"; exit 1' 
       - name: Cleanup disposable candidate
         if: always()
         run: |
