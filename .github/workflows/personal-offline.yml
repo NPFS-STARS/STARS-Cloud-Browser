@@ -5,12 +5,14 @@ on:
     paths:
       - 'personal/**'
       - 'compose.personal-offline.yaml'
+      - 'compose.personal-ingress-canary.yaml'
       - 'security/seccomp_profile.json'
       - '.github/workflows/personal-offline.yml'
   pull_request:
     paths:
       - 'personal/**'
       - 'compose.personal-offline.yaml'
+      - 'compose.personal-ingress-canary.yaml'
       - 'security/seccomp_profile.json'
       - '.github/workflows/personal-offline.yml'
   workflow_dispatch:
@@ -50,6 +52,7 @@ jobs:
           sudo chmod 0400 "$STARS_PERSONAL_AUTH_FILE"
           printf 'STARS_PERSONAL_AUTH_FILE=%s\n' "$STARS_PERSONAL_AUTH_FILE" >> "$GITHUB_ENV"
           docker compose -f compose.personal-offline.yaml config -q
+          docker compose -f compose.personal-offline.yaml -f compose.personal-ingress-canary.yaml config -q
           docker compose -f compose.personal-offline.yaml build
           docker compose -f compose.personal-offline.yaml up -d --no-build
           id=$(docker compose -f compose.personal-offline.yaml ps -q desktop)
