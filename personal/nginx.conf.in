@@ -17,6 +17,7 @@ http {
     limit_conn_zone $binary_remote_addr zone=connections:1m;
     server {
         listen 127.0.0.1:8080;
+        @UNIX_LISTENER@
         server_name _;
         if ($http_host != "@HOST@") { return 421; }
         auth_basic "STARS Personal Browser";
