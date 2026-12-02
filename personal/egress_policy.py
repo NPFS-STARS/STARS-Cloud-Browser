@@ -1,4 +1,4 @@
-"""Fail-closed personal desktop egress policy generator and exact-order checker.
+"""Fail-closed personal desktop egress ordered policy generator.
 No host mutations. Apply only in a separately reviewed firewall transaction.
 """
 import ipaddress
