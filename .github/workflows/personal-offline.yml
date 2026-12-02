@@ -55,7 +55,10 @@ jobs:
           id=$(docker compose -f compose.personal-offline.yaml ps -q desktop)
           test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$id")" = none
           test "$(docker inspect -f '{{.HostConfig.Privileged}}' "$id")" = false
-          python3 personal/acceptance.py
+          gateway=$(docker compose -f compose.personal-offline.yaml ps -q gateway)
+          test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$gateway")" = none
+          test -z "$(docker port "$gateway")"
+          docker compose -f compose.personal-offline.yaml exec -T -e STARS_TEST_PASSWORD gateway python /opt/stars-personal/acceptance.py
           docker compose -f compose.personal-offline.yaml ps
           docker compose -f compose.personal-offline.yaml exec -T desktop sh -c 'test "$(id -u)" = 10001 && XAUTHORITY=/tmp/stars-xauthority xdpyinfo -display :99 >/dev/null'
           docker compose -f compose.personal-offline.yaml exec -T desktop sh -ec 'export XAUTHORITY=/tmp/stars-xauthority; for i in $(seq 1 30); do xdotool search --onlyvisible --name "STARS Offline Rendering PASS" >/dev/null 2>&1 && exit 0; sleep 1; done; echo "Browser did not render the scripted local fixture"; exit 1' 
