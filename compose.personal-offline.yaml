@@ -17,7 +17,7 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-      - seccomp=./security/seccomp_profile.json
+      - seccomp=./personal/seccomp-desktop.json
     mem_limit: 1100m
     cpus: 1.0
     pids_limit: 180
@@ -53,14 +53,8 @@ services:
     secrets: [personal_auth]
     volumes:
       - personal-rfb:/run/stars-personal:ro
-    ports:
-      - "127.0.0.1:8812:8080"
+    network_mode: none
     depends_on: [desktop]
-    networks: [viewer]
-networks:
-  viewer:
-    internal: true
-    enable_ipv6: false
 volumes:
   personal-profile:
   personal-rfb:
