@@ -28,9 +28,7 @@ http {
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "no-referrer" always;
         root /usr/share/novnc;
-        index vnc.html;
-        # noVNC's stock touch toolbar and local scaling; no secrets in the URL.
-        location = / { rewrite ^ /vnc.html?autoconnect=true&resize=scale&path=websockify&reconnect=false last; }
+        index index.html;
         location / {
             limit_except GET { deny all; }
             try_files $uri $uri/ =404;
