@@ -1,0 +1,69 @@
+name: AI-first shared browser acceptance
+on:
+  pull_request:
+    paths:
+      - 'browser_control/**'
+      - 'tests/**'
+      - 'Dockerfile'
+      - 'compose.yaml'
+      - '.github/workflows/ai-first-acceptance.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ai-first-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  policies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt pytest pytest-asyncio
+      - run: python -m pytest -q
+      - run: node --check browser_control/static/ui.js
+  graphical:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: chromium
+            executable: /usr/bin/chromium
+            chrome: '0'
+          - engine: chrome
+            executable: /usr/bin/google-chrome-stable
+            chrome: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build exact candidate and accept offline
+        env:
+          EXECUTABLE: ${{ matrix.executable }}
+          INSTALL_CHROME: ${{ matrix.chrome }}
+        run: |
+          set -eu
+          docker build --build-arg STARS_INSTALL_CHROME="$INSTALL_CHROME" -t stars-ai-first-test .
+          docker run --rm --network none --read-only --init \
+            --user 10001:10001 --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --security-opt seccomp=security/seccomp_profile.json \
+            --memory 1200m --cpus 1.25 --pids-limit 160 --shm-size 256m \
+            --tmpfs /tmp:size=192m,mode=1777,nosuid,nodev \
+            --tmpfs /data/profile:size=128m,uid=10001,gid=10001,mode=0700,nosuid,nodev \
+            --tmpfs /data/passkeys:size=8m,uid=10001,gid=10001,mode=0700,nosuid,nodev \
+            --tmpfs /home/browser/.cache:size=64m,uid=10001,gid=10001,mode=0700,nosuid,nodev \
+            -e STARS_BROWSER_OFFLINE_SMOKE=1 \
+            -e STARS_BROWSER_RENDER_MODE=graphical \
+            -e STARS_BROWSER_PROFILE_ROLE=shared \
+            -e STARS_BROWSER_EXECUTABLE="$EXECUTABLE" \
+            -e STARS_BROWSER_CHROMIUM_SANDBOX=1 \
+            -e STARS_BROWSER_TRANSFER_DIR=/tmp/stars-browser-transfers \
+            -e STARS_BROWSER_UI_SECRET=disposable-ci-ui-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx \
+            -e STARS_BROWSER_MCP_TOKEN=disposable-ci-mcp-yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy \
+            -e STARS_BROWSER_ALLOWED_HOST=test.example.ts.net \
+            --entrypoint xvfb-run stars-ai-first-test -a -s '-screen 0 1280x900x24 -nolisten tcp' \
+            python -m browser_control.handoff_smoke
