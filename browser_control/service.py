@@ -19,7 +19,7 @@ from .passkeys import router as passkey_router, set_recovery_cookie
 from . import ai_policy
 from .manual_control import ManualControl
 from .privacy import PrivacyLatch
-manual = ManualControl(PrivacyLatch())
+manual = ManualControl(PrivacyLatch(), PrivacyLatch('intervention_mode'))
 
 controller = BrowserController()
 STATIC = Path(__file__).parent / "static"
@@ -68,6 +68,17 @@ def build_mcp():
     # MCP is a separate interface: never accept UI session cookies for MCP.
     from mcp.server.fastmcp import FastMCP
     mcp = FastMCP("STARS Cloud Browser", stateless_http=True, json_response=True)
+
+    @mcp.tool()
+    async def browser_control_state() -> dict:
+        """Return only control flags; available during a private human handoff."""
+        async with manual.lock:
+            return manual.control_state()
+
+    @mcp.tool()
+    async def browser_request_human() -> dict:
+        """Pause AI access and request human input. Never solve or circumvent site security challenges. Wait for an explicit owner release, and respect site policy."""
+        return await manual.request_human()
 
     @mcp.tool()
     @manual.mcp_read
