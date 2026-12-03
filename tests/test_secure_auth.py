@@ -147,6 +147,10 @@ async def test_real_mcp_dispatch_and_viewer_privacy(state, monkeypatch):
         tools=await service.mcp.list_tools()
         assert len(tools)>=19
         for tool in tools:
+            if tool.name in ("browser_control_state", "browser_request_human"):
+                safe = await service.mcp._tool_manager.get_tool(tool.name).fn()
+                assert safe == {"ai_paused": True, "human_intervention_requested": False, "manual_active": True}
+                continue
             fn=service.mcp._tool_manager.get_tool(tool.name).fn
             args={name:None for name,p in inspect.signature(fn).parameters.items() if p.default is inspect.Parameter.empty}
             with pytest.raises(PermissionError,match="Human-only privacy mode"):
