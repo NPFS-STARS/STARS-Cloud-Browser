@@ -37,7 +37,7 @@ async def test_handoff_waits_for_inflight_ai():
     assert (await handoff)["manual_owned"]
 
 @pytest.mark.asyncio
-async def test_expiry_resumes_ai_and_denies_renewal():
+async def test_expiry_keeps_ai_paused_and_denies_renewal():
     m=ManualControl()
     await m.change("owner","take")
     m.until=0
@@ -45,4 +45,7 @@ async def test_expiry_resumes_ai_and_denies_renewal():
     with pytest.raises(PermissionError): await m.change("owner","renew")
     @m.mcp_mutation
     async def op(): return True
+    with pytest.raises(PermissionError): await op()
+    await m.change('owner','take')
+    await m.change('owner','release')
     assert await op()

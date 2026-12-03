@@ -22,6 +22,22 @@ RUN apt-get update \
     && useradd -u 10001 -g browser -d /home/browser -M -s /usr/sbin/nologin browser \
     && install -d -m 0700 -o browser -g browser /home/browser /home/browser/.cache /data /data/profile /data/passkeys
 
+ARG STARS_INSTALL_CHROME=0
+# Local build only: Google Chrome is not redistributed by this project.
+RUN case "$STARS_INSTALL_CHROME" in \
+    0) ;; \
+    1) set -eu; test "$(dpkg --print-architecture)" = amd64; \
+       apt-get update; apt-get install -y --no-install-recommends curl gnupg; \
+       export GNUPGHOME="$(mktemp -d)"; chmod 0700 "$GNUPGHOME"; \
+       curl --fail --silent --show-error --proto '=https' https://dl.google.com/linux/linux_signing_key.pub -o /tmp/google-signing.asc; \
+       gpg --batch --import /tmp/google-signing.asc; \
+       gpg --batch --export EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796 > /usr/share/keyrings/stars-google-chrome.gpg; \
+       test -s /usr/share/keyrings/stars-google-chrome.gpg; \
+       printf '%s\n' 'deb [arch=amd64 signed-by=/usr/share/keyrings/stars-google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main' > /etc/apt/sources.list.d/stars-google-chrome.list; \
+       apt-get update; apt-get install -y --no-install-recommends google-chrome-stable; \
+       rm -rf "$GNUPGHOME" /tmp/google-signing.asc /var/lib/apt/lists/* /var/cache/apt/* ;; \
+    *) exit 1 ;; esac
+
 WORKDIR /app
 COPY requirements.txt /app/requirements.txt
 RUN python -m pip install --no-cache-dir -r /app/requirements.txt

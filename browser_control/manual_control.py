@@ -1,4 +1,4 @@
-"""Session-bound manual lease and persistent human-only privacy boundary."""
+"""Exclusive, durable human handoff for the shared AI browser."""
 import asyncio
 import hashlib
 import hmac
@@ -7,14 +7,30 @@ from functools import wraps
 
 class ManualControl:
     TTL = 90
-    def __init__(self, privacy=None):
+
+    def __init__(self, privacy=None, intervention=None):
         self.lock = asyncio.Lock()
         self.owner = None
         self.until = 0.0
         self.privacy = privacy
+        self.intervention = intervention
+        # In-memory fallback is for isolated unit tests; production supplies a durable latch.
+        self._pending = False
+
+    def secure_private(self):
+        return self.privacy is not None and self.privacy.active()
+
+    def intervention_active(self):
+        return self.intervention.active() if self.intervention is not None else self._pending
+
+    def _set_intervention(self, active):
+        if self.intervention is not None:
+            self.intervention.set(active)
+        else:
+            self._pending = active
 
     def private(self):
-        return self.privacy is not None and self.privacy.active()
+        return self.secure_private() or self.intervention_active()
 
     def _digest(self, session):
         return hashlib.sha256(session.encode()).digest()
@@ -25,6 +41,18 @@ class ManualControl:
     def owns(self, session):
         return self.active() and hmac.compare_digest(self.owner, self._digest(session))
 
+    def control_state(self):
+        # Safe for MCP during privacy: no URL, page, title, files, session, identity or input.
+        return {"ai_paused": self.private() or self.active(),
+                "human_intervention_requested": self.intervention_active() and not self.secure_private(),
+                "manual_active": self.active()}
+
+    async def request_human(self):
+        async with self.lock:
+            if not self.private() and not self.active():
+                self._set_intervention(True)
+            return self.control_state()
+
     async def change(self, session, action, scrub=None, authorize=None):
         if not session or action not in ("take", "renew", "release", "secure_take", "secure_release"):
             raise ValueError("Invalid manual control request")
@@ -33,25 +61,34 @@ class ManualControl:
                 authorize()
             if self.active() and not self.owns(session):
                 raise PermissionError("Another viewer holds manual control")
-            private = self.private()
-            if action == "renew" and not self.owns(session):
+            secure = self.secure_private()
+            if action in ("renew", "release", "secure_release") and not self.owns(session):
                 raise PermissionError("Manual control expired; take control again")
-            if action == "take" and private:
-                raise PermissionError("Privacy mode remains active; choose Secure sign-in")
-            if action == "release" and private:
-                raise PermissionError("Privacy mode requires explicit secure release")
+            if action == "take":
+                if secure:
+                    raise PermissionError("Privacy mode remains active; choose Secure sign-in")
+                self._set_intervention(True)
+            if action == "release":
+                if secure:
+                    raise PermissionError("Privacy mode requires explicit secure release")
+                if not self.intervention_active():
+                    raise PermissionError("No intervention to release")
+                if authorize is not None:
+                    authorize()
+                # Explicit owner-approved continuation of a non-sensitive, permitted task.
+                self._set_intervention(False)
             if action == "secure_take":
                 if self.privacy is None:
                     raise PermissionError("Privacy mode unavailable")
                 self.privacy.set(True)
             if action == "secure_release":
-                if not private or not self.owns(session) or scrub is None:
+                if not secure or scrub is None:
                     raise PermissionError("Reacquire secure control before ending privacy")
-                # Do not expose the sensitive page on handoff. Keep cookies;
-                # close every tab and create one neutral blank tab first.
                 await scrub()
                 if authorize is not None:
                     authorize()
+                # Keep the stronger latch set until both cleanup and intervention reset succeed.
+                self._set_intervention(False)
                 self.privacy.set(False)
             if action in ("release", "secure_release"):
                 self.owner = None
@@ -62,28 +99,23 @@ class ManualControl:
             return self.status(session)
 
     def status(self, session=""):
-        state = {"manual_active": self.active(), "manual_owned": self.owns(session),
-                "manual_remaining": max(0, int(self.until-time.monotonic())) if self.active() else 0}
-        if self.privacy is not None:
-            state["privacy_active"] = self.private()
-        return state
+        return {"manual_active": self.active(), "manual_owned": self.owns(session),
+                "manual_remaining": max(0, int(self.until-time.monotonic())) if self.active() else 0,
+                "privacy_active": self.private(), "secure_active": self.secure_private(),
+                "intervention_active": self.intervention_active()}
 
     def check_viewer(self, session):
-        if self.private() and not self.owns(session):
-            raise PermissionError("Secure sign-in is private; reacquire secure control")
+        if (self.private() or self.active()) and not self.owns(session):
+            raise PermissionError("Human control is private; take control to continue")
 
     def _guard(self, fn, mutation):
         @wraps(fn)
         async def guarded(*args, **kwargs):
-            if self.private():
+            if self.private() or self.active():
                 raise PermissionError("Human-only privacy mode; AI access paused")
-            if mutation and self.active():
-                raise PermissionError("Manual viewer has control; wait for release")
             async with self.lock:
-                if self.private():
+                if self.private() or self.active():
                     raise PermissionError("Human-only privacy mode; AI access paused")
-                if mutation and self.active():
-                    raise PermissionError("Manual viewer has control; wait for release")
                 return await fn(*args, **kwargs)
         return guarded
 

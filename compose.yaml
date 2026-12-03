@@ -4,7 +4,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: stars-cloud-browser:0.7.0-rc2-local
+      args:
+        STARS_INSTALL_CHROME: ${STARS_INSTALL_CHROME:-0}
+    image: stars-cloud-browser:0.8.0-ai-dev1
     init: true
     # Startup is owned by the firewall-gated systemd unit; never start early at Docker boot.
     restart: "no"
@@ -31,10 +33,10 @@ services:
       - .env
     environment:
       # Browser binary is from Debian, NOT a second downloaded Playwright bundle.
-      STARS_BROWSER_EXECUTABLE: /usr/bin/chromium
+      STARS_BROWSER_EXECUTABLE: ${STARS_BROWSER_EXECUTABLE:-/usr/bin/chromium}
       STARS_BROWSER_CHROMIUM_SANDBOX: "1"
       STARS_BROWSER_PROFILE: /data/profile
-      STARS_BROWSER_RENDER_MODE: ${STARS_BROWSER_RENDER_MODE:-headless}
+      STARS_BROWSER_RENDER_MODE: ${STARS_BROWSER_RENDER_MODE:-graphical}
       STARS_BROWSER_PROFILE_ROLE: shared
       STARS_BROWSER_ALLOWED_ORIGINS: ${STARS_BROWSER_ALLOWED_ORIGINS:-}
       STARS_BROWSER_TRANSFER_DIR: /tmp/stars-browser-transfers
