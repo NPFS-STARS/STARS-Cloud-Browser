@@ -5,7 +5,10 @@ from .passkeys import db
 
 log = logging.getLogger("stars.privacy")
 class PrivacyLatch:
-    def __init__(self):
+    def __init__(self, table="privacy_mode"):
+        if table not in ("privacy_mode", "intervention_mode"):
+            raise ValueError("Unknown privacy latch")
+        self.table = table
         self.failed = False
 
     def active(self):
@@ -13,8 +16,8 @@ class PrivacyLatch:
             return True
         try:
             with db() as conn:
-                conn.execute("CREATE TABLE IF NOT EXISTS privacy_mode (id INTEGER PRIMARY KEY CHECK(id=1), active INTEGER NOT NULL CHECK(active IN (0,1)))")
-                row = conn.execute("SELECT active FROM privacy_mode WHERE id=1").fetchone()
+                conn.execute(f"CREATE TABLE IF NOT EXISTS {self.table} (id INTEGER PRIMARY KEY CHECK(id=1), active INTEGER NOT NULL CHECK(active IN (0,1)))")
+                row = conn.execute(f"SELECT active FROM {self.table} WHERE id=1").fetchone()
                 return row is not None and row[0] == 1
         except (OSError, sqlite3.Error, RuntimeError):
             self.failed = True
@@ -24,8 +27,8 @@ class PrivacyLatch:
     def set(self, active):
         try:
             with db() as conn:
-                conn.execute("CREATE TABLE IF NOT EXISTS privacy_mode (id INTEGER PRIMARY KEY CHECK(id=1), active INTEGER NOT NULL CHECK(active IN (0,1)))")
-                conn.execute("INSERT INTO privacy_mode VALUES(1,?) ON CONFLICT(id) DO UPDATE SET active=excluded.active", (int(active),))
+                conn.execute(f"CREATE TABLE IF NOT EXISTS {self.table} (id INTEGER PRIMARY KEY CHECK(id=1), active INTEGER NOT NULL CHECK(active IN (0,1)))")
+                conn.execute(f"INSERT INTO {self.table} VALUES(1,?) ON CONFLICT(id) DO UPDATE SET active=excluded.active", (int(active),))
             self.failed = False
         except (OSError, sqlite3.Error, RuntimeError):
             self.failed = True
