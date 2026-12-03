@@ -8,6 +8,7 @@ let wantLive = true;
 let liveConnected = false;
 let manualOwned = false;
 let privacyActive = false;
+let secureActive = false;
 let manualTimer;
 let manualBusy = false;
 let gesture = null;
@@ -40,11 +41,12 @@ async function refresh() {
     document.documentElement.dataset.connection = 'online';
     $('connectionBadge').textContent = 'Connected';
     privacyActive = data.privacy_active === true;
+    secureActive = data.secure_active === true;
     if (privacyActive && !data.manual_owned) {
       if (manualOwned) finishManualUI();
-      $('aiPill').textContent = 'Privacy locked';
+      $('aiPill').textContent = secureActive ? 'Privacy locked' : 'AI waiting for you';
       $('screen').removeAttribute('src'); liveConnected = false;
-      showStatus('Secure sign-in remains paused. Choose Secure sign-in to regain control.');
+      showStatus(secureActive ? 'Secure sign-in remains paused. Choose Secure sign-in to regain control.' : 'AI paused. Tap Take control to continue, or Secure sign-in for sensitive input.');
       return;
     }
     viewport = data.viewport || viewport;
@@ -64,7 +66,7 @@ async function refresh() {
     const unattended = data.mcp_unattended === true;
     document.documentElement.dataset.aiGrant = unattended || remaining > 0 ? 'active' : 'locked';
     $('grantStatus').textContent = unattended ? 'Unattended · until revoked' : remaining > 0 ? ('Enabled · ' + Math.ceil(remaining / 60) + ' min remaining') : 'Locked · permission required';
-    $('aiPill').textContent = privacyActive ? 'Private sign-in' : data.manual_active ? 'Manual control' : unattended ? 'AI unattended' : remaining > 0 ? 'AI enabled' : 'AI locked';
+    $('aiPill').textContent = secureActive ? 'Private sign-in' : privacyActive ? 'AI paused · human control' : unattended ? 'AI unattended' : remaining > 0 ? 'AI enabled' : 'AI locked';
     $('resumeUnattended').hidden = !data.mcp_unattended_configured || unattended;
     showStatus(`${data.title || 'New tab'} · ${data.url}`);
     if (!liveConnected) {
@@ -270,10 +272,11 @@ async function takeControl(secure) {
     if (!state.manual_owned) throw new Error('Manual lease not granted');
     manualOwned = true;
     privacyActive = state.privacy_active === true;
-    $('manualLabel').textContent = privacyActive ? 'AI paused · private' : 'Manual control';
-    $('releaseControl').textContent = privacyActive ? 'End private sign-in' : 'Return to AI';
-    $('secureStart').hidden = privacyActive;
-    $('typing').type = privacyActive ? 'password' : 'text';
+    secureActive = state.secure_active === true;
+    $('manualLabel').textContent = secureActive ? 'AI paused · private sign-in' : 'AI paused · human control';
+    $('releaseControl').textContent = secureActive ? 'End private sign-in' : 'Return to AI';
+    $('secureStart').hidden = secureActive;
+    $('typing').type = secureActive ? 'password' : 'text';
     clearInterval(manualTimer);
     syncLive();
     document.documentElement.dataset.manual = 'active';
@@ -294,9 +297,10 @@ $('releaseControl').addEventListener('click', async () => {
   if (manualBusy) return;
   manualBusy = true;
   try {
-    if (privacyActive && !confirm('End private sign-in? All remote tabs and temporary transfers will be cleared. Save wanted files first. Website cookies remain in the shared profile and AI can access them after you resume.')) return;
-    await manualAction(privacyActive ? 'secure_release' : 'release');
-    privacyActive = false; finishManualUI(); await refresh(); syncLive();
+    if (secureActive && !confirm('End private sign-in? All remote tabs and temporary transfers will be cleared. Save wanted files first. Website cookies remain in the shared profile and AI can access them after you resume.')) return;
+    if (!secureActive && !confirm('Return this same page to AI? Only continue if the website permits AI access and no sensitive input or private files are exposed. For sign-in, use Private sign-in instead.')) return;
+    await manualAction(secureActive ? 'secure_release' : 'release');
+    privacyActive = false; secureActive = false; finishManualUI(); await refresh(); syncLive();
   }
   catch(err) { showStatus(err.message); }
   finally { manualBusy = false; }
@@ -336,7 +340,7 @@ setInterval(() => { if (!document.hidden && $('filesPanel').open) listFiles(); }
 // Only refresh when the phone is looking at the browser. No permanent rapid screenshot stream.
 document.addEventListener('visibilitychange', () => { syncLive(); if(!document.hidden) refresh(); });
 window.addEventListener('pagehide', () => {
-  if (manualOwned && !privacyActive) fetch('/api/manual', {method:'POST',credentials:'same-origin',keepalive:true,headers:{'Content-Type':'application/json','X-STARS-BROWSER-UI':'1'},body:JSON.stringify({action:'release'})}).catch(() => {});
+  // Disconnect or lease expiry must never resume AI; explicit release is required.
   liveConnected=false; $('screen').removeAttribute('src');
 });
 pollTimer = setInterval(refresh, 7000);
