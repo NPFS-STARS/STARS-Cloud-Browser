@@ -1,8 +1,8 @@
 # STARS Cloud Browser — Complete Self-Hosting & Security Guide
 
-**Release:** v0.4.1 (November 2026) · **License:** AGPL-3.0-only · **Intended host:** small Linux VPS with Docker and Tailscale.
+**Historical installation baseline:** v0.4.1 (November 2026); later upgrade procedure in section 14A · **License:** AGPL-3.0-only · **Intended host:** small Linux VPS with Docker and Tailscale.
 
-This is a practical installation and operations guide for the [STARS Cloud Browser repository](https://github.com/NPFS42/STARS-Cloud-Browser). It distinguishes the **working reference deployment** from **procedures every new host must independently verify**. The goal is a private, lightweight Chromium browser reachable from a phone without exposing its web UI to the public Internet, plus an optional, separately authenticated ChatGPT MCP connection.
+This is a practical installation and operations guide for the [STARS Cloud Browser repository](https://github.com/NPFS-STARS/STARS-Cloud-Browser). It distinguishes the **working reference deployment** from **procedures every new host must independently verify**. The goal is a private, lightweight Chromium browser reachable from a phone without exposing its web UI to the public Internet, plus an optional, separately authenticated ChatGPT MCP connection.
 
 > **Important:** Running a browser on a VPS is not automatically secure. The benefit comes from strict network access, an isolated browser process, scoped credentials, timely security updates, and tested backups. Never run a browser that can access your VPS administration interface or household LAN unrestricted.
 
@@ -15,7 +15,7 @@ This is a practical installation and operations guide for the [STARS Cloud Brows
 | **STARS browser** | `https://<YOUR-VPS-MAGICDNS-NAME>:10000/` | Replace with your own Tailnet-only HTTPS viewer address |
 | Tailscale machines | [Tailscale Machines](https://login.tailscale.com/admin/machines) | Verify the phone and VPS belong to the same tailnet |
 | Tailnet access rules | [Tailscale Access Controls](https://login.tailscale.com/admin/acls) | Restrict which devices/users can reach the browser |
-| Browser source | [NPFS42/STARS-Cloud-Browser](https://github.com/NPFS42/STARS-Cloud-Browser) | Private code, tests, Docker and security templates |
+| Browser source | [NPFS-STARS/STARS-Cloud-Browser](https://github.com/NPFS-STARS/STARS-Cloud-Browser) | Private code, tests, Docker and security templates |
 | Tailscale setup | [Quickstart](https://tailscale.com/docs/how-to/quickstart) | Add a VPS and phone |
 | Tailscale on Linux | [Install Tailscale on Linux](https://tailscale.com/docs/install/linux) | Ubuntu/Debian setup |
 | Tailscale private HTTPS | [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) | Private reverse proxy |
@@ -112,7 +112,7 @@ Tailscale Serve terminates HTTPS and forwards traffic locally to `http://127.0.0
 Authenticate to the private repository using your normal GitHub authentication. For example:
 
 ~~~bash
-git clone https://github.com/NPFS42/STARS-Cloud-Browser.git
+git clone https://github.com/NPFS-STARS/STARS-Cloud-Browser.git
 sudo mkdir -p /opt/stars-cloud-browser
 sudo cp -a STARS-Cloud-Browser/. /opt/stars-cloud-browser/
 cd /opt/stars-cloud-browser
@@ -368,6 +368,99 @@ sudo tailscale serve --https=10000 off
 
 Do **not** run `tailscale serve reset` or blindly flush iptables; both may disrupt unrelated services. Remove or roll back the dedicated firewall rules only after the browser is stopped, and only after verifying the remaining network dependencies. For a code regression, restore the previous pinned image and compatible config, then rerun firewall and MCP acceptance.
 
+
+## 14A. Updating an existing installation from SSH
+
+**This is a version-independent operator runbook, not permission to promote an unaccepted build.** The original installation examples above describe the historical v0.4.1 baseline. For later versions, consult the corresponding release evidence and use the installed, host-specific startup guard. Do not copy an old source guard over a newer live guard.
+
+For a reusable command-line preflight, basic offline runtime smoke, configuration checkpoint, gate reporting and administrator-approved cutover helper, see [Release helper](RELEASE_HELPER.md). The helper is staged and source-tested; its live cutover rehearsal remains outstanding; release signing is deferred until after v1.0. It cannot clear a blocked runtime acceptance gate.
+
+### Step 1 — Connect and check (no changes)
+
+Connect using your own authorized SSH account and the SSH port configured on your VPS:
+
+~~~bash
+ssh -p <SSH-PORT> <ADMIN-USER>@<VPS-TAILNET-HOST>
+~~~
+
+Run each command separately. Do not paste placeholder values literally. Leave SSH connected throughout an approved maintenance window; have an independent provider console or second authorized recovery connection available.
+
+~~~bash
+cd /opt/stars-cloud-browser
+sudo docker compose ps
+curl -fsS http://127.0.0.1:8811/healthz
+sudo python3 security/firewall.py --check
+sudo docker compose config --quiet
+df -h /opt/stars-cloud-browser
+~~~
+
+Inspect the existing container and candidate without dumping their environment (which contains secrets):
+
+~~~bash
+sudo docker inspect stars-cloud-browser-browser-1 --format '{{.Image}} {{.State.Status}}'
+sudo docker image inspect <CANDIDATE-TAG> --format '{{.Id}} {{.Size}}'
+~~~
+
+Compare the image ID to the **approved release manifest**, not merely its tag. A matching digest proves artifact identity, not functional acceptance. A failed command, unexpected digest, insufficient disk, or failed firewall check means stop and investigate.
+
+### Step 2 — Build and acceptance gate
+
+Use a separate, clean, reviewed source checkout at the approved commit; never overwrite the running installation with a blind Git pull or copy. In that checkout, build the candidate with a distinct tag:
+
+~~~bash
+git rev-parse HEAD
+sudo docker build --pull=false -t <CANDIDATE-TAG> .
+sudo docker image inspect <CANDIDATE-TAG> --format '{{.Id}}'
+~~~
+
+An already built, exactly matching artifact does not need to be rebuilt. Record source revision, dependency versions, base image, image ID, regression results and limitations. Building from source is not necessarily byte-reproducible across hosts or dates.
+
+Run the documented regression suite and the separately reviewed runtime acceptance procedure for the exact artifact. Candidate containers must have disposable profile/auth storage, no production secrets, no published ports, no production volumes, the same sandbox/non-root restrictions and isolated networking. In particular, **do not use the fresh-install Compose smoke example against an existing live profile**.
+
+Required evidence for v0.7 and newer: browser startup/capture/input in selected rendering modes, all MCP tool privacy denials, session expiry and concurrent handoff, explicit privacy release, persistent latch recovery, independent auth negatives, and resource limits. Never mark a blocked, skipped or unexecuted test as passed. **If exact-artifact runtime acceptance is unavailable, stop here.** Keep the existing service running. A source test result or an earlier candidate's runtime test does not clear this gate.
+
+### Step 3 — Recovery checkpoint (only for an accepted candidate)
+
+Before any approved cutover, preserve the previous image and prepare a protected, version-matched checkpoint. Ensure no active manual or private sign-in session. An authenticated owner must explicitly end privacy mode before downgrading to a version that does not enforce it.
+
+The following commands create a root-only configuration checkpoint; they do not constitute a complete data backup:
+
+~~~bash
+sudo install -d -m 0700 /opt/stars-cloud-browser/backups/<CHANGE-ID>
+sudo cp -a compose.yaml security/startup_guard.py /opt/stars-cloud-browser/backups/<CHANGE-ID>/
+sudo sha256sum /opt/stars-cloud-browser/backups/<CHANGE-ID>/compose.yaml /opt/stars-cloud-browser/backups/<CHANGE-ID>/startup_guard.py
+~~~
+
+Store the resulting hashes in the protected change record. Include the exact previous image ID, protected source checkpoint, existing firewall/seccomp policy and verified consistent backup of the auth database and profile. Use SQLite's supported backup API for a live database, or take a consistent offline backup under an approved maintenance plan. Treat all profile/auth backups as credentials: encrypt offsite copies; never expose their contents. Preserve the original .env without displaying or rotating its secrets. Confirm restore compatibility and document any untested restore steps.
+
+### Step 4 — Guarded cutover (only after all gates and explicit approval)
+
+Prepare a narrow, reviewed change to the installed Compose image reference and the installed guard's image tag/ID pins. Preserve the host-specific network, loopback binding, seccomp hash, user, limits, restart policy, authentication and named volumes. Do not apply a generic source guard with stale pins. Temporarily coordinate the actual installed boot/restart scheduler so it cannot restart the old container during maintenance; restore that scheduler after acceptance. The scheduler implementation varies by host, so its exact pause/resume commands belong in the host's approved change record.
+
+The following is the **standard sequence for a reviewed, accepted release**. Do not execute this phase until the scheduler coordination, backup, candidate acceptance, reviewed configuration and independent recovery checks are complete:
+
+1. Gracefully stop only the browser service with `sudo docker compose stop browser`. Verify no other running container uses its profile volume.
+2. Apply the reviewed version/digest-only configuration changes. Inspect the diff and run `sudo docker compose config --quiet`. Do not print resolved configuration containing secrets.
+3. Recreate **without starting** using `sudo docker compose create --no-build --force-recreate browser`. Confirm the new stopped container uses the approved image ID and original named volumes. Do not delete a Chromium Singleton lock unless exclusive profile ownership and the stale lock's former owner have been verified.
+4. Run `sudo python3 security/firewall.py --check`. Then start through the installed firewall-first guard with `sudo python3 security/startup_guard.py`. The guard must validate image/port/network and apply the scoped firewall before starting. Stop on any guard failure; do not substitute an unguarded start.
+5. Check `sudo docker compose ps`, `curl -fsS http://127.0.0.1:8811/healthz` and `sudo python3 security/firewall.py --check`. Verify the running container's image ID, non-root user, read-only root, original volumes, loopback listener and private Tailnet HTTPS. Re-enable the reviewed scheduler only after the expected postconditions are confirmed.
+
+Do not use `docker compose down --volumes`, `docker volume prune`, firewall flushes, public port exposure, or a Tailscale reset. Do not reboot the VPS as part of an ordinary browser update.
+
+### Step 5 — Functional verification and rollback
+
+Verify from an authorized phone: biometric/passkey sign-in, fullscreen manual control, taps, scrolling, keyboard, compact viewport, return to AI, private sign-in, explicit release, and normal unattended access afterward. Independently verify the existing MCP connection, negative unauthorized requests and unchanged network boundaries. Check the release-specific requirements and record owner-reported versus independent results separately. Do not attempt to work around a website provider's authentication restrictions.
+
+If a postcondition fails, stop the affected service and follow the approved rollback record. Restore the matching reviewed Compose/guard/source checkpoint and previous image reference; preserve compatible profile/auth state, or restore the protected matching backup if required. **Never silently downgrade an active privacy latch to v0.6.0**: keep AI disconnected and follow the reviewed recovery path if the owner cannot safely exit private mode. Recreate stopped, check the firewall, start through the old matching guard, and verify health, authentication and MCP again. Do not treat a healthy process as proof of a successful rollback.
+
+### Reference release status (November 29, 2026)
+
+- v0.6.0: existing production deployment; owner-reported eight physical-device acceptance checks passed.
+- v0.7.0 RC3: staged image, source revision `4b23d0a9ebc23e10278f22772f0c437914ec75ff`; 80 regression tests and three subtests passed, repeated concurrency suite passed. Exact image ID `sha256:b930f6d7461f304af445fd8c52c719836e7d17594114e5134b99d8a93ca0d045`.
+- RC2 passed offline real Chromium tests in both rendering modes. RC3 exact-artifact final runtime acceptance was blocked before execution. RC3 is **not approved for promotion** on this evidence; do not proceed beyond Step 2 for that candidate until the outstanding gate is resolved through supported acceptance.
+- See [v0.7 compatibility plan](v070-compatibility-plan.md) and [draft PR #2](https://github.com/NPFS-STARS/STARS-Cloud-Browser/pull/2). Full cold reboot and rollback rehearsal remain outstanding. This runbook is documentation, not evidence that this cutover has been executed.
+
+
 ## 15. Official references
 
 - [Tailscale quickstart](https://tailscale.com/docs/how-to/quickstart)
@@ -379,6 +472,6 @@ Do **not** run `tailscale serve reset` or blindly flush iptables; both may disru
 - [Docker packet filtering and firewalls](https://docs.docker.com/engine/network/packet-filtering-firewalls/)
 - [Docker published-port behavior](https://docs.docker.com/engine/network/port-publishing/)
 - [Playwright Python browser documentation](https://playwright.dev/python/docs/browsers)
-- [Project source](https://github.com/NPFS42/STARS-Cloud-Browser)
+- [Project source](https://github.com/NPFS-STARS/STARS-Cloud-Browser)
 
 **Version and status disclaimer:** the reference-host deployment findings above are from November 22, 2026. Review upstream documentation, image/dependency changes and security advisories at the time of any new deployment. No guide can substitute for testing the actual host's network and security boundaries.

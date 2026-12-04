@@ -62,12 +62,13 @@
         </div>
         <div class="viewer-actions">
           <button id="takeControl" class="primary-btn" type="button">Take control ⛶</button>
+          <button id="secureControl" class="primary-btn" type="button">Secure sign-in</button>
           <span id="livePill" class="live-pill" aria-live="polite">LIVE</span>
           <button id="jumpFiles" type="button" class="shortcut-btn">Files <span id="filesCount" class="counter" aria-label="Staged files">0</span></button>
           <button id="jumpGrant" type="button" class="shortcut-btn"><span id="aiPill">AI locked</span></button>
         </div>
       </div>
-      <div class="manual-toolbar" id="manualToolbar" hidden><strong>Manual control</strong><button id="manualKeyboard" type="button">Keyboard</button><button id="manualCompact" type="button">Fit phone</button><button id="releaseControl" type="button">Return to AI</button></div>
+      <div class="manual-toolbar" id="manualToolbar" hidden><strong id="manualLabel">Manual control</strong><button id="secureStart" type="button">Private sign-in</button><button id="manualKeyboard" type="button">Keyboard</button><button id="manualCompact" type="button">Fit phone</button><button id="releaseControl" type="button">Return to AI</button></div>
       <div id="workspace">
         <img id="screen" alt="Remote Chromium viewport. Tap to click the webpage." draggable="false">
       </div>
@@ -88,7 +89,7 @@
           <div class="action-line">
             <button id="liveSwitch" type="button" class="secondary-btn">Stop live</button>
             <label class="field-inline" for="liveFps">FPS
-              <select id="liveFps" aria-label="Live frames per second"><option>1</option><option selected>2</option><option>3</option></select>
+              <select id="liveFps" aria-label="Live frames per second"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option></select>
             </label>
             <span id="liveState" class="subtle-state">Live view</span>
           </div>
@@ -151,6 +152,7 @@
       </details>
     </div>
     <p><a href="/passkeys/setup">Device passkeys and recovery</a></p>
+    <p class="privacy-note">Secure sign-in pauses all AI browser reads and writes until explicitly ended. Ending it closes remote tabs and clears temporary transfers (save wanted files first); site cookies remain in this shared profile. Google account authorization should use your device’s regular browser and supported APIs.</p>
     <p class="privacy-note">Private Tailnet-only session. Live images pause when the page is hidden. Website content and transferred files are untrusted.</p>
   </main>
 

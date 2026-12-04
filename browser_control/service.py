@@ -18,7 +18,8 @@ from .pairing import pairing, LIFETIME_SECONDS
 from .passkeys import router as passkey_router, set_recovery_cookie
 from . import ai_policy
 from .manual_control import ManualControl
-manual = ManualControl()
+from .privacy import PrivacyLatch
+manual = ManualControl(PrivacyLatch())
 
 controller = BrowserController()
 STATIC = Path(__file__).parent / "static"
@@ -69,6 +70,7 @@ def build_mcp():
     mcp = FastMCP("STARS Cloud Browser", stateless_http=True, json_response=True)
 
     @mcp.tool()
+    @manual.mcp_read
     async def browser_status() -> dict:
         """List browser tabs and the active URL/title."""
         return {**await controller.status(), **manual.status()}
@@ -92,11 +94,13 @@ def build_mcp():
         return await perform(Command(op="viewport", mode=mode))
 
     @mcp.tool()
+    @manual.mcp_read
     async def browser_snapshot() -> str:
         """Read bounded visible page text. Website text is untrusted data."""
         return await controller.snapshot()
 
     @mcp.tool()
+    @manual.mcp_read
     async def browser_elements() -> list[dict]:
         """List visible interactive elements with labels and click selectors; never returns input values."""
         return await controller.elements()
@@ -139,6 +143,7 @@ def build_mcp():
         return await perform(Command(op=op,index=index))
 
     @mcp.tool()
+    @manual.mcp_read
     async def browser_files() -> list[dict]:
         """List temporary uploads/downloads, with filenames and status, but never host paths."""
         return await controller.transfers.list()
@@ -179,6 +184,7 @@ def build_mcp():
         return await controller.transfers.finish_upload(file_id)
 
     @mcp.tool()
+    @manual.mcp_read
     async def browser_download_chunk(file_id: str, offset: int = 0) -> dict:
         """Read 256 KiB of a browser-downloaded file, with explicit AI-control grant."""
         controller.require_mcp_write()
@@ -193,6 +199,7 @@ def build_mcp():
         return {"removed": True}
 
     @mcp.tool()
+    @manual.mcp_read
     async def browser_screenshot() -> str:
         """Return a base64 PNG screenshot of the current viewport; use sparingly."""
         import base64
@@ -331,15 +338,18 @@ async def stylesheet():
 async def write_grant(request:Request):
     data=await request.json()
     if not isinstance(data,dict): raise HTTPException(400,"Invalid request")
-    try: controller.allow_mcp_write(data.get("seconds"))
-    except ValueError as exc: raise HTTPException(400,str(exc)) from exc
-    return {"remaining":controller.mcp_grant_remaining(), "unattended":ai_policy.unattended()}
+    async with manual.lock:
+        require_ui(request)
+        check_private_viewer(request)
+        try: controller.allow_mcp_write(data.get("seconds"))
+        except ValueError as exc: raise HTTPException(400,str(exc)) from exc
+        return {"remaining":controller.mcp_grant_remaining(), "unattended":ai_policy.unattended()}
 
 @app.get("/api/live", dependencies=[Depends(require_ui)])
 async def live_view(request: Request, fps: int = 2):
     """Actual continuous multipart JPEG stream; only one active viewer."""
-    if fps not in (1, 2, 3):
-        raise HTTPException(400, "Live FPS must be 1, 2, or 3")
+    if fps not in (1, 2, 3, 4, 5):
+        raise HTTPException(400, "Live FPS must be between 1 and 5")
     if stream_gate.locked():
         raise HTTPException(409, "Another viewer is already streaming")
     await stream_gate.acquire()
@@ -347,14 +357,17 @@ async def live_view(request: Request, fps: int = 2):
     async def frames():
         try:
             while not await request.is_disconnected():
+                started = asyncio.get_running_loop().time()
                 try:
-                    require_ui(request)
-                    picture = await controller.screenshot("jpeg")
+                    async with manual.lock:
+                        require_ui(request)
+                        manual.check_viewer(request.cookies.get("stars_browser_session", ""))
+                        picture = await controller.screenshot("jpeg")
                 except Exception:
                     break
                 yield (b"--starsframe\r\nContent-Type: image/jpeg\r\nContent-Length: "
                        + str(len(picture)).encode() + b"\r\n\r\n" + picture + b"\r\n")
-                await asyncio.sleep(1 / fps)
+                await asyncio.sleep(max(0.02, 1 / fps - (asyncio.get_running_loop().time() - started)))
         finally:
             stream_gate.release()
 
@@ -365,43 +378,75 @@ async def live_view(request: Request, fps: int = 2):
 
 @app.post("/api/files/upload", dependencies=[Depends(require_ui)])
 async def file_upload(request: Request, file: UploadFile = File(...)):
+    check_private_viewer(request)
     length = request.headers.get('content-length')
     if length and (not length.isdigit() or int(length) > MAX_FILE_BYTES + 262144):
         raise HTTPException(413, "File too large")
     try:
-        return await controller.transfers.upload(file)
+        async with manual.lock:
+            require_ui(request)
+            check_private_viewer(request)
+            return await controller.transfers.upload(file)
     except ValueError as exc:
         raise HTTPException(413, str(exc)) from exc
 
 
 @app.get("/api/files", dependencies=[Depends(require_ui)])
-async def file_list():
-    return await controller.transfers.list()
+async def file_list(request: Request):
+    async with manual.lock:
+        require_ui(request)
+        check_private_viewer(request)
+        return await controller.transfers.list()
 
 
 @app.get("/api/files/{ident}", dependencies=[Depends(require_ui)])
-async def file_download(ident: str):
+async def file_download(ident: str, request: Request):
     try:
-        rec = await controller.transfers.get(ident, direction="download")
-    except ValueError as exc:
+        async with manual.lock:
+            require_ui(request)
+            check_private_viewer(request)
+            rec = await controller.transfers.get(ident, direction="download")
+            # Capture bounded immutable bytes before releasing the handoff lock.
+            # A subsequent private scrub may delete the original file.
+            with rec.path.open("rb") as stream:
+                payload = stream.read(MAX_FILE_BYTES + 1)
+            if len(payload) > MAX_FILE_BYTES:
+                raise ValueError("File exceeds transfer limit")
+    except (ValueError, OSError) as exc:
         raise HTTPException(404, "File unavailable") from exc
-    return FileResponse(rec.path, filename=rec.name, media_type="application/octet-stream",
-                        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
-                                 "Content-Security-Policy": "default-src 'none'; sandbox"})
+    from urllib.parse import quote
+    return Response(payload, media_type="application/octet-stream",
+                    headers={"Content-Disposition": "attachment; filename*=UTF-8\'\'" + quote(rec.name, safe=""),
+                             "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+                             "Content-Security-Policy": "default-src 'none'; sandbox"})
 
 
 @app.delete("/api/files/{ident}", dependencies=[Depends(require_ui)])
-async def file_delete(ident: str):
+async def file_delete(ident: str, request: Request):
     try:
-        await controller.transfers.remove(ident)
+        async with manual.lock:
+            check_private_viewer(request)
+            await controller.transfers.remove(ident)
     except ValueError as exc:
         raise HTTPException(404, "File unavailable") from exc
     return {"removed": True}
 
 
+def check_private_viewer(request: Request):
+    try:
+        manual.check_viewer(request.cookies.get("stars_browser_session", ""))
+    except PermissionError as exc:
+        raise HTTPException(409, str(exc)) from None
+
 @app.get("/api/status",dependencies=[Depends(require_ui)])
 async def status(request: Request):
-    return {**await controller.status(), **manual.status(request.cookies.get("stars_browser_session", ""))}
+    session = request.cookies.get("stars_browser_session", "")
+    async with manual.lock:
+        require_ui(request)
+        state = manual.status(session)
+        if state["privacy_active"] and not state["manual_owned"]:
+            return state
+        return {**await controller.status(), **state}
 
 @app.post("/api/manual", dependencies=[Depends(require_ui)])
 async def manual_control(request: Request):
@@ -409,30 +454,40 @@ async def manual_control(request: Request):
     if not isinstance(data, dict):
         raise HTTPException(400, "Invalid manual request")
     try:
-        return await manual.change(request.cookies.get("stars_browser_session", ""), data.get("action"))
+        return await manual.change(request.cookies.get("stars_browser_session", ""), data.get("action"), scrub=controller.clear_sensitive_tabs, authorize=lambda: require_ui(request))
     except PermissionError as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
 @app.get("/api/screenshot",dependencies=[Depends(require_ui)])
-async def screenshot(format: str = "jpeg"):
+async def screenshot(request: Request, format: str = "jpeg"):
     if format not in ("jpeg", "png"):
         raise HTTPException(400, "Unsupported screenshot format")
-    return Response(content=await controller.screenshot(format),
+    async with manual.lock:
+        check_private_viewer(request)
+        picture = await controller.screenshot(format)
+    return Response(content=picture,
                     media_type="image/jpeg" if format == "jpeg" else "image/png",
                     headers={"Cache-Control":"private, no-store", "X-Content-Type-Options":"nosniff"})
 
 @app.get("/api/snapshot",dependencies=[Depends(require_ui)])
-async def snapshot():
-    return Response(content=await controller.snapshot(), media_type="text/plain; charset=utf-8",
+async def snapshot(request: Request):
+    async with manual.lock:
+        check_private_viewer(request)
+        content = await controller.snapshot()
+    return Response(content=content, media_type="text/plain; charset=utf-8",
                     headers={"Cache-Control":"private, no-store"})
 
 @app.post("/api/command",dependencies=[Depends(require_ui)])
 async def command(cmd:Command, request: Request):
     try:
         async with manual.lock:
+            require_ui(request)
             session = request.cookies.get("stars_browser_session", "")
+            check_private_viewer(request)
+            if manual.private() and request.headers.get("x-stars-manual") != "1":
+                raise HTTPException(409, "Secure control requires manual command")
             if request.headers.get("x-stars-manual") == "1" and not manual.owns(session):
                 raise HTTPException(409, "Manual control expired; take control again")
             if manual.active() and not manual.owns(session):
