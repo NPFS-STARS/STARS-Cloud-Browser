@@ -4,7 +4,7 @@ on:
     paths:
       - 'browser_control/**'
       - 'tests/**'
-      - 'scripts/release_guard.py'
+      - 'scripts/**'
       - 'Dockerfile'
       - 'compose.yaml'
       - 'compose.recovery-portability.yaml'
@@ -16,7 +16,7 @@ on:
     paths:
       - 'browser_control/**'
       - 'tests/**'
-      - 'scripts/release_guard.py'
+      - 'scripts/**'
       - 'Dockerfile'
       - 'compose.yaml'
       - 'compose.recovery-portability.yaml'
@@ -126,6 +126,7 @@ jobs:
           docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges:true --entrypoint python "$image_id" -m pip freeze > candidate/python-packages.txt
           printf 'revision=%s\nimage_id=%s\ntag=stars-cloud-browser:0.8.0-rc1-local\nrun=%s\nqualification=offline-only\n' "$revision" "$image_id" "$GITHUB_RUN_ID" > candidate/manifest.txt
           (cd candidate && sha256sum 0.8.0-rc1-chromium.tar.gz debian-packages.txt python-packages.txt manifest.txt > SHA256SUMS)
+          python3 scripts/check_candidate_bundle.py candidate --revision "$revision" --run "$GITHUB_RUN_ID" --image-id "$image_id"
       - name: Upload accepted Chromium candidate
         if: matrix.engine == 'chromium'
         uses: actions/upload-artifact@v4
