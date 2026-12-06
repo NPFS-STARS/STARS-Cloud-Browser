@@ -1,4 +1,8 @@
 import importlib.util
+import io
+import json
+import subprocess
+import sys
 from pathlib import Path
 import unittest
 
@@ -46,3 +50,50 @@ class RecoveryPreflightTests(unittest.TestCase):
         ]:
             with self.subTest(expected=expected):
                 self.assertEqual(module.classify(text), expected)
+
+    def test_invalid_info_shapes(self):
+        for value in (None, [], 42, "bad"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                assess(value)
+        for value in (True, "1", None):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                assess(self.info(), value)
+
+    def test_multiple_findings(self):
+        sample = ('Range of CPUs is from 0.01 to 1.00\n'
+                  'chrome_crashpad_handler: --database is required\n'
+                  'apparmor="DENIED" operation="userns_create"\n'
+                  'Result=timeout\n')
+        self.assertEqual(module.classify_all(sample), [
+            "APPARMOR_NAMESPACE_DENIAL", "CRASHPAD_CONFIG_PATH",
+            "CPU_LIMIT_REJECTED", "TEMPORARY_SERVICE_TIMEOUT"])
+        self.assertEqual(module.classify_all(
+            'apparmor="DENIED" operation="open"\noperation="userns_create"'),
+            ["UNCLASSIFIED"])
+
+    def test_log_size_limit(self):
+        self.assertEqual(module.read_bounded_log(io.BytesIO(b"x" * module.MAX_LOG_BYTES)),
+                         "x" * module.MAX_LOG_BYTES)
+        with self.assertRaises(ValueError):
+            module.read_bounded_log(io.BytesIO(b"x" * (module.MAX_LOG_BYTES + 1)))
+        self.assertEqual(module.read_bounded_log(io.BytesIO(b"\xff")), "\ufffd")
+
+    def test_classification_cli_never_calls_docker_or_echoes_log(self):
+        result = subprocess.run(
+            [sys.executable, str(path), "--classify-log", "--docker", "nonexistent-test-binary"],
+            input=b"private sample marker\nResult=timeout\n",
+            capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 0)
+        self.assertNotIn(b"private sample marker", result.stdout + result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual(data["findings"], ["TEMPORARY_SERVICE_TIMEOUT"])
+        self.assertFalse(data["release_eligible"])
+        self.assertEqual(data["chromium_sandbox_acceptance"], "NOT_TESTED")
+
+    def test_oversized_cli_log_fails(self):
+        result = subprocess.run(
+            [sys.executable, str(path), "--classify-log"],
+            input=b"x" * (module.MAX_LOG_BYTES + 1),
+            capture_output=True, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"")
