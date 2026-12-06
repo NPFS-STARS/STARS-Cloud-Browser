@@ -127,6 +127,10 @@ async def test_registered_mcp_and_viewer_boundary(latches, monkeypatch):
     assert (await tool("browser_request_human").fn())["ai_paused"]
     for item in await service.mcp.list_tools():
         if item.name in ("browser_control_state", "browser_request_human"):
+            assert item.outputSchema is not None
+            assert set(item.outputSchema["properties"]) == {"ai_paused", "human_intervention_requested", "manual_active"}
+            assert set(item.outputSchema["required"]) == {"ai_paused", "human_intervention_requested", "manual_active"}
+            assert all(p["type"] == "boolean" for p in item.outputSchema["properties"].values())
             assert set((await tool(item.name).fn()).keys()) == {
                 "ai_paused", "human_intervention_requested", "manual_active"}
             continue
