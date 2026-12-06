@@ -53,7 +53,7 @@ jobs:
           test "$(docker image inspect --format '{{.Id}}' stars-cloud-browser:0.8.0-rc1-local)" = "$IMAGE_ID"
           docker image inspect "$IMAGE_ID" > audit/image-inspect.json
           docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges:true --entrypoint dpkg-query "$IMAGE_ID" -W > audit/debian-packages.txt
-          docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges:true --entrypoint dpkg-query "$IMAGE_ID" -W -f='\${binary:Package}\t\${Version}\t\${source:Package}\t\${source:Version}\n' > audit/debian-source-map.tsv
+          docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges:true --entrypoint dpkg-query "$IMAGE_ID" -W -f='${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n' > audit/debian-source-map.tsv
           docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges:true --entrypoint python "$IMAGE_ID" -m pip freeze > audit/python-packages.txt
           cmp candidate/debian-packages.txt audit/debian-packages.txt
           cmp candidate/python-packages.txt audit/python-packages.txt
