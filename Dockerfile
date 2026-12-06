@@ -39,8 +39,9 @@ RUN case "$STARS_INSTALL_CHROME" in \
     *) exit 1 ;; esac
 
 WORKDIR /app
-COPY requirements.txt /app/requirements.txt
-RUN python -m pip install --no-cache-dir -r /app/requirements.txt
+COPY requirements.txt requirements.lock /app/
+RUN python -m pip install --no-cache-dir -r /app/requirements.txt -c /app/requirements.lock \
+    && python -m pip check
 COPY --chown=browser:browser browser_control /app/browser_control
 
 USER 10001:10001
