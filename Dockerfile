@@ -19,6 +19,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
        chromium ca-certificates fonts-liberation xvfb xauth \
        libzstd1 libpam-modules libpam-modules-bin libpam-runtime libpam0g zlib1g \
+       libssl3t64 openssl openssl-provider-legacy login.defs passwd \
     && dpkg-query -W > /tmp/stars-build/debian-inventory.txt \
     && python /tmp/stars-build/check_debian_security_floors.py \
        --floor /tmp/stars-build/debian-security-floors.txt \
