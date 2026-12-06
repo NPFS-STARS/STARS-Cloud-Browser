@@ -26,6 +26,11 @@ RUN apt-get update \
     # Exclude only disposable build-transaction records and regenerable linker cache.
     # CI build logs and exact installed package inventories remain qualification evidence.
     && rm -f /var/log/apt/history.log /var/log/apt/term.log /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache \
+    # Generic images must not contain installation-generated machine identities.
+    # Fontconfig cache files encode build-time state; fonts remain installed and
+    # can be discovered at runtime using the existing writable per-user cache.
+    && rm -f /var/lib/dbus/machine-id /var/cache/fontconfig/*.cache-* \
+    && : > /etc/machine-id \
     && rm -rf /tmp/stars-build /var/lib/apt/lists/* /var/cache/apt/* \
     && groupadd -g 10001 browser \
     && useradd -u 10001 -g browser -d /home/browser -M -s /usr/sbin/nologin browser \
@@ -44,6 +49,8 @@ RUN case "$STARS_INSTALL_CHROME" in \
        test -s /usr/share/keyrings/stars-google-chrome.gpg; \
        printf '%s\n' 'deb [arch=amd64 signed-by=/usr/share/keyrings/stars-google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main' > /etc/apt/sources.list.d/stars-google-chrome.list; \
        apt-get update; apt-get install -y --no-install-recommends google-chrome-stable; \
+       rm -f /var/lib/dbus/machine-id /var/cache/fontconfig/*.cache-*; \
+       : > /etc/machine-id; \
        rm -rf "$GNUPGHOME" /tmp/google-signing.asc /var/lib/apt/lists/* /var/cache/apt/* ;; \
     *) exit 1 ;; esac
 
