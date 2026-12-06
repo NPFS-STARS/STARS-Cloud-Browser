@@ -6,7 +6,7 @@ services:
       dockerfile: Dockerfile
       args:
         STARS_INSTALL_CHROME: ${STARS_INSTALL_CHROME:-0}
-    image: stars-cloud-browser:0.8.0-ai-dev1
+    image: stars-cloud-browser:0.8.0-rc1-local
     init: true
     # Startup is owned by the firewall-gated systemd unit; never start early at Docker boot.
     restart: "no"
