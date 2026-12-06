@@ -38,6 +38,16 @@ jobs:
             --output "type=docker,dest=$RUNNER_TEMP/stars-repro-review.tar,rewrite-timestamp=true" \
             -t stars-repro-review .
           docker load -i "$RUNNER_TEMP/stars-repro-review.tar"
+          # Verify the actual image has no build-time identity and fonts still resolve
+          # under the same unprivileged, read-only runtime model.
+          docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --tmpfs /home/browser/.cache:size=64m,uid=10001,gid=10001,mode=0700,nosuid,nodev \
+            --entrypoint sh stars-repro-review -ec '
+              test -f /etc/machine-id && test ! -s /etc/machine-id
+              test ! -e /var/lib/dbus/machine-id && test ! -L /var/lib/dbus/machine-id
+              test -n "$(fc-match --format "%{family}" sans-serif)"
+            '
           mkdir -p evidence
           python3 scripts/compare_image_layers.py inspect "$RUNNER_TEMP/stars-repro-review.tar" evidence/layer-entries.json
           printf '%s\n' "$revision" > evidence/revision
