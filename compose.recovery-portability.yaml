@@ -1,0 +1,9 @@
+# Optional, explicitly reviewed recovery-only compatibility overlay.
+# Run the host preflight and set STARS_RECOVERY_CPU_CEILING to its reported value.
+# Does not override any sandbox, security policy, volume, or network settings.
+services:
+  browser:
+    cpus: ${STARS_RECOVERY_CPU_CEILING:?Run recovery host preflight first}
+    environment:
+      XDG_CONFIG_HOME: /tmp/stars-recovery-config
+      XDG_CACHE_HOME: /tmp/stars-recovery-cache
