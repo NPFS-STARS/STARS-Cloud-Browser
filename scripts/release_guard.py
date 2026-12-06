@@ -397,6 +397,16 @@ async def mcp_check(private):
                 result=await session.call_tool("browser_status",{})
                 need(not result.isError,"authorized MCP status failed")
 
+async def request_intervention():
+    async with streamablehttp_client(BASE+"/mcp/mcp",
+                                   headers={"Authorization":"Bearer "+TOKEN}) as (r,w,_):
+        async with ClientSession(r,w) as session:
+            await session.initialize()
+            result=await session.call_tool("browser_request_human",{})
+            need(not result.isError and result.structuredContent=={
+                "ai_paused":True,"human_intervention_requested":True,
+                "manual_active":False},"human request did not pause AI")
+
 async def main():
     proc=start()
     try:
@@ -447,6 +457,31 @@ async def main():
             need(r.status_code==200,"secure reacquisition failed")
             r=await c.post("/api/manual",headers=a,json={"action":"secure_release"})
             need(r.status_code==200 and r.json().get("privacy_active") is False,"secure release failed")
+            await mcp_check(False)
+            # Ordinary intervention is independent of the credential-entry latch.
+            await request_intervention()
+            await mcp_check(True)
+            r=await c.get("/api/status",headers=a)
+            need(r.status_code==200 and r.json().get("intervention_active") is True and
+                 r.json().get("manual_owned") is False and "tabs" not in r.json(),
+                 "requested intervention did not redact status")
+            stop(proc)
+            proc=start()
+            await ready(c,proc)
+            await mcp_check(True)
+            r=await c.get("/api/status",headers=a)
+            need(r.status_code==200 and r.json().get("intervention_active") is True and
+                 r.json().get("manual_owned") is False,"intervention lost across restart")
+            r=await c.post("/api/manual",headers=a,json={"action":"release"})
+            need(r.status_code==409,"unowned intervention release accepted")
+            r=await c.post("/api/manual",headers=a,json={"action":"take"})
+            need(r.status_code==200 and r.json().get("manual_owned") is True,
+                 "intervention reacquisition failed")
+            r=await c.post("/api/manual",headers=b,json={"action":"release"})
+            need(r.status_code==409,"second viewer released intervention")
+            r=await c.post("/api/manual",headers=a,json={"action":"release"})
+            need(r.status_code==200 and r.json().get("privacy_active") is False,
+                 "intervention release failed")
             await mcp_check(False)
         print("STARS_RUNTIME_PROBE_OK")
     finally:
