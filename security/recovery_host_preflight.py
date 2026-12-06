@@ -26,6 +26,21 @@ def assess(info, requested=1.25):
         "release_eligible": False,
     }
 
+def classify(text):
+    """Classify known failure signatures without assuming they share a cause."""
+    s = text.lower()
+    if "operation=\"userns_create\"" in s and "apparmor=\"denied\"" in s:
+        return "APPARMOR_NAMESPACE_DENIAL"
+    if "chrome_crashpad_handler: --database is required" in s:
+        return "CRASHPAD_CONFIG_PATH"
+    if "range of cpus is from" in s:
+        return "CPU_LIMIT_REJECTED"
+    if "result=timeout" in s:
+        return "TEMPORARY_SERVICE_TIMEOUT"
+    return "UNCLASSIFIED"
+
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--docker", default="docker", help="Docker client executable")
