@@ -20,6 +20,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -27,6 +29,7 @@ jobs:
       - run: python -m pytest -q
       - run: node --check browser_control/static/ui.js
   graphical:
+    needs: policies
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -41,13 +44,17 @@ jobs:
             chrome: '1'
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Build exact candidate and accept offline
         env:
           EXECUTABLE: ${{ matrix.executable }}
           INSTALL_CHROME: ${{ matrix.chrome }}
         run: |
           set -eu
-          docker build --build-arg STARS_INSTALL_CHROME="$INSTALL_CHROME" -t stars-ai-first-test .
+          revision="$(git rev-parse HEAD)"
+          docker build --label "org.opencontainers.image.revision=$revision" --build-arg STARS_INSTALL_CHROME="$INSTALL_CHROME" -t stars-ai-first-test .
+          docker image inspect --format '{{.Id}}' stars-ai-first-test > "$RUNNER_TEMP/accepted-image-id"
           docker run --rm --network none --read-only --init \
             --user 10001:10001 --cap-drop ALL \
             --security-opt no-new-privileges:true \
@@ -89,3 +96,27 @@ jobs:
             -e STARS_BROWSER_CHROMIUM_SANDBOX=1 \
             -e STARS_BROWSER_UNATTENDED_AI=0 \
             --entrypoint python stars-ai-first-test -c "$probe"
+      - name: Record accepted candidate and export Chromium only
+        if: matrix.engine == 'chromium'
+        run: |
+          set -euo pipefail
+          revision="$(git rev-parse HEAD)"
+          image_id="$(cat "$RUNNER_TEMP/accepted-image-id")"
+          test "$(docker image inspect --format '{{.Id}}' stars-ai-first-test)" = "$image_id"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image_id")" = "$revision"
+          mkdir -p candidate
+          docker tag "$image_id" stars-cloud-browser:0.8.0-rc1-local
+          docker image save stars-cloud-browser:0.8.0-rc1-local | gzip -n > candidate/0.8.0-rc1-chromium.tar.gz
+          docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges:true --entrypoint dpkg-query "$image_id" -W > candidate/debian-packages.txt
+          docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges:true --entrypoint python "$image_id" -m pip freeze > candidate/python-packages.txt
+          printf 'revision=%s\nimage_id=%s\ntag=stars-cloud-browser:0.8.0-rc1-local\nrun=%s\nqualification=offline-only\n' "$revision" "$image_id" "$GITHUB_RUN_ID" > candidate/manifest.txt
+          (cd candidate && sha256sum 0.8.0-rc1-chromium.tar.gz debian-packages.txt python-packages.txt manifest.txt > SHA256SUMS)
+      - name: Upload accepted Chromium candidate
+        if: matrix.engine == 'chromium'
+        uses: actions/upload-artifact@v4
+        with:
+          name: stars-cloud-browser-0.8.0-rc1-chromium
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
