@@ -31,7 +31,13 @@ jobs:
         run: |
           set -eu
           revision="$(git rev-parse HEAD)"
-          docker build --no-cache --label "org.opencontainers.image.revision=$revision" --build-arg STARS_INSTALL_CHROME=0 -t stars-repro-review .
+          epoch="$(git show -s --format=%ct "$revision")"
+          docker buildx version
+          docker buildx build --no-cache --label "org.opencontainers.image.revision=$revision" \
+            --build-arg STARS_INSTALL_CHROME=0 --build-arg "SOURCE_DATE_EPOCH=$epoch" \
+            --output "type=docker,dest=$RUNNER_TEMP/stars-repro-review.tar,rewrite-timestamp=true" \
+            -t stars-repro-review .
+          docker load -i "$RUNNER_TEMP/stars-repro-review.tar"
           mkdir -p evidence
           printf '%s\n' "$revision" > evidence/revision
           docker image inspect --format '{{.Id}}' stars-repro-review > evidence/image-id
