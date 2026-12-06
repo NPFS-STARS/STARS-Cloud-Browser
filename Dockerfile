@@ -1,6 +1,6 @@
 # Small glibc Linux base. Alpine/musl is not supported by Chromium/Playwright.
-# Resolve and pin python:3.12-slim-bookworm to an approved digest before production.
-FROM python:3.12-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df
+# Trixie evaluation only; digest resolved and verified against official registry.
+FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
