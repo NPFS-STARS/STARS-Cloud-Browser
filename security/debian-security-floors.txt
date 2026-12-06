@@ -1,9 +1,9 @@
-# Minimum installed binary versions for three Debian Security Tracker fixes.
-# Reviewed 2026-12-06 for Bookworm. Newer vendor versions are permitted.
-# Not an exhaustive vulnerability or support policy.
-libzstd1 1.5.4+dfsg2-5+deb12u1
-libpam-modules 1.5.2-6+deb12u3
-libpam-modules-bin 1.5.2-6+deb12u3
-libpam-runtime 1.5.2-6+deb12u3
-libpam0g 1.5.2-6+deb12u3
-zlib1g 1:1.2.13.dfsg-1+deb12u1
+# Trixie evaluation only. Minimum repository versions reviewed 2026-12-06.
+# A distribution-specific baseline for the six previously tracked binaries;
+# not comprehensive Trixie security clearance. Bookworm floors remain on main.
+libzstd1 1.5.7+dfsg-1+deb13u1
+libpam-modules 1.7.0-5
+libpam-modules-bin 1.7.0-5
+libpam-runtime 1.7.0-5
+libpam0g 1.7.0-5
+zlib1g 1:1.3.dfsg+really1.3.1-1+deb13u1
