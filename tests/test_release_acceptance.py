@@ -37,7 +37,16 @@ def test_isolated_both_modes(monkeypatch,tmp_path):
         assert "--read-only" in a and "--pull=never" in a
         assert not any(x in a for x in ("-v","--volume","--mount","--publish","-p","--env-file"))
         assert a.count("--tmpfs")==4
-        assert not any("STARS_BROWSER_UI_SECRET=" in x or "STARS_BROWSER_MCP_TOKEN=" in x for x in a)
+        # Inspect Docker options, not the embedded Python program. The latter
+        # creates independent ephemeral secrets INSIDE the disposable container.
+        code_index = a.index("--entrypoint") + 4
+        assert a[code_index] == g.RUNTIME_PROBE
+        docker_args = a[:a.index("--entrypoint")]
+        assert not any("STARS_BROWSER_UI_SECRET=" in x or "STARS_BROWSER_MCP_TOKEN=" in x
+                       for x in docker_args)
+        assert a[code_index-1] == "-c"
+        assert "UI = secrets.token_urlsafe(48)" in g.RUNTIME_PROBE
+        assert "TOKEN = secrets.token_urlsafe(48)" in g.RUNTIME_PROBE
     assert calls[0][calls[0].index("--name")+1]!=calls[1][calls[1].index("--name")+1]
 
 def test_probe_failure_cleans_only_disposable(monkeypatch,tmp_path):
