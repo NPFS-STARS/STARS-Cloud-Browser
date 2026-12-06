@@ -23,6 +23,9 @@ RUN apt-get update \
     && python /tmp/stars-build/check_debian_security_floors.py \
        --floor /tmp/stars-build/debian-security-floors.txt \
        --inventory /tmp/stars-build/debian-inventory.txt \
+    # Exclude only disposable build-transaction records and regenerable linker cache.
+    # CI build logs and exact installed package inventories remain qualification evidence.
+    && rm -f /var/log/apt/history.log /var/log/apt/term.log /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache \
     && rm -rf /tmp/stars-build /var/lib/apt/lists/* /var/cache/apt/* \
     && groupadd -g 10001 browser \
     && useradd -u 10001 -g browser -d /home/browser -M -s /usr/sbin/nologin browser \
