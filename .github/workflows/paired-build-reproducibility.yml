@@ -39,6 +39,7 @@ jobs:
             -t stars-repro-review .
           docker load -i "$RUNNER_TEMP/stars-repro-review.tar"
           mkdir -p evidence
+          python3 scripts/compare_image_layers.py inspect "$RUNNER_TEMP/stars-repro-review.tar" evidence/layer-entries.json
           printf '%s\n' "$revision" > evidence/revision
           docker image inspect --format '{{.Id}}' stars-repro-review > evidence/image-id
           docker image inspect --format '{{json .RootFS.Layers}}' stars-repro-review > evidence/rootfs-layers.json
@@ -56,8 +57,11 @@ jobs:
   compare:
     needs: replica
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/download-artifact@v4
         with:
           name: paired-build-evidence-a
@@ -66,6 +70,8 @@ jobs:
         with:
           name: paired-build-evidence-b
           path: b
+      - name: Diagnose layer file contents, metadata and ordering
+        run: python3 scripts/compare_image_layers.py compare a/layer-entries.json b/layer-entries.json layer-differences.json
       - name: Compare exact revision, inventories, image config, layers and identity
         run: |
           python3 - <<'PY'
@@ -92,6 +98,8 @@ jobs:
         if: always()
         with:
           name: paired-build-comparison
-          path: paired-report.json
+          path: |
+            paired-report.json
+            layer-differences.json
           if-no-files-found: error
           retention-days: 7
