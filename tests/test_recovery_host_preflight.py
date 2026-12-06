@@ -34,3 +34,15 @@ class RecoveryPreflightTests(unittest.TestCase):
     def test_invalid_security_info(self):
         with self.assertRaises(ValueError):
             assess(self.info(security="name=apparmor"))
+
+    def test_distinct_failure_signatures(self):
+        for text, expected in [
+            ('apparmor="DENIED" operation="userns_create"', "APPARMOR_NAMESPACE_DENIAL"),
+            ("chrome_crashpad_handler: --database is required", "CRASHPAD_CONFIG_PATH"),
+            ("Range of CPUs is from 0.01 to 1.00", "CPU_LIMIT_REJECTED"),
+            ("Result=timeout", "TEMPORARY_SERVICE_TIMEOUT"),
+            ("Permission denied", "UNCLASSIFIED"),
+            ("PASS: synthetic HTTP health", "UNCLASSIFIED"),
+        ]:
+            with self.subTest(expected=expected):
+                self.assertEqual(module.classify(text), expected)
