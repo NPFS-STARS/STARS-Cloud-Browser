@@ -7,6 +7,21 @@ on:
       - 'scripts/release_guard.py'
       - 'Dockerfile'
       - 'compose.yaml'
+      - 'compose.recovery-portability.yaml'
+      - 'security/**'
+      - 'requirements.txt'
+      - '.github/workflows/ai-first-acceptance.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'browser_control/**'
+      - 'tests/**'
+      - 'scripts/release_guard.py'
+      - 'Dockerfile'
+      - 'compose.yaml'
+      - 'compose.recovery-portability.yaml'
+      - 'security/**'
+      - 'requirements.txt'
       - '.github/workflows/ai-first-acceptance.yml'
   workflow_dispatch:
 permissions:
