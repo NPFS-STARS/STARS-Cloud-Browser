@@ -51,8 +51,8 @@ def test_mobile_ui_uses_adaptive_viewport_and_reduced_polling():
     from pathlib import Path
     root=Path(__file__).resolve().parents[1]
     js=(root/'browser_control/static/ui.js').read_text()
-    assert 'viewport.width / r.width' in js
-    assert 'viewport.height / r.height' in js
+    assert 'r.width / viewport.width' in js
+    assert 'r.height / viewport.height' in js
     assert 'document.hidden' in js
     assert '7000' in js
     assert '/api/screenshot?format=jpeg' in js

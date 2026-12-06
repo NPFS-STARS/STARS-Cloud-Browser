@@ -2,11 +2,17 @@
 
 > **Start here:** [Complete self-hosting, Tailnet setup and VPS security guide](docs/SETUP_AND_SECURITY.md) — installation, private HTTPS, MCP, firewall acceptance, maintenance and rollback.
 
-**Private, Tailnet-first Chromium browser with ChatGPT MCP controls**, a compact mobile viewer, bounded file transfers and low-resource live MJPEG streaming.
+**Private, Tailnet-first AI browser with human takeover**, ChatGPT MCP controls, a compact mobile viewer, bounded file transfers and low-resource live MJPEG streaming. The AI and authenticated viewer share a browser session, with durable privacy pauses and explicit owner release.
 
 The app is an independently operated STARS component. **It is not STARS Commander or Jarvis PC Link**, and it does not inherit their admin permissions or credentials.
 
-## Current build
+## Updating an existing installation
+
+Follow the [SSH upgrade and guarded rollback sequence](docs/SETUP_AND_SECURITY.md#14a-updating-an-existing-installation-from-ssh). Do not use the fresh-install commands to upgrade a running service. The candidate must pass exact-artifact acceptance before cutover.
+
+**v0.8.0 RC1 is staged, not deployed.** See the [AI-first design and qualification history](docs/v080-ai-first.md) and [RC1 preparation checklist](docs/v080-rc1-release.md). The current live version is not implied by this source branch. Chromium is the default; official Chrome is an optional local build. Firefox, WebRTC and audio are deferred.
+
+## Historical v0.4.1 baseline
 
 - `v0.4.1` — Python 3.12 Debian Slim, system Chromium, Playwright, FastAPI + FastMCP.
 - Live-tested VPS image: `stars-cloud-browser:0.4.1-local` (`sha256:6eeb1bec3cc6bb8fa78c9121468a5d781964969c916e1cccd1fe1f22c1010dc9`).
@@ -28,7 +34,7 @@ ChatGPT (mobile / desktop)
   STARS browser MCP :8811 (loopback) -- grants + separate token
          |
          v
-  Single Playwright Chromium in Debian Slim Docker
+  Single graphical Playwright Chromium in Debian Slim Docker
          |
          | Private-address denial + restricted public web egress
          v
@@ -68,6 +74,6 @@ Not yet proven in this release: cold-boot recovery; actual physical mobile-hands
 
 ## Security and operation
 
-The browser views untrusted websites. It is intentionally **not** an administrative shell. MCP read and navigation operations are separate from time-limited authorization to click, type, attach files or retrieve downloads. Never grant access to VPS administrative destinations via the browser network.
+The browser views untrusted websites. Human takeover pauses AI reads and writes; a lost connection does not automatically resume AI. Website access restrictions remain authoritative. Use private sign-in for credentials, and never return sensitive pages or files to AI. It is intentionally **not** an administrative shell. MCP read and navigation operations are separate from time-limited authorization to click, type, attach files or retrieve downloads. Never grant access to VPS administrative destinations via the browser network.
 
 The source is provided under **AGPL-3.0-only**; see `LICENSE`. Preserve third-party dependency licensing and obtain separately required tunnel-client licenses from its upstream distributor.

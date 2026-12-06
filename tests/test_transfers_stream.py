@@ -129,7 +129,7 @@ def service_module(monkeypatch, tmp_path):
             async def run():
                 yield
             self.session_manager = types.SimpleNamespace(run=run)
-        def tool(self):
+        def tool(self, *, structured_output=None):
             def register(fn):
                 self.tools[fn.__name__] = fn
                 return fn
@@ -146,6 +146,8 @@ def service_module(monkeypatch, tmp_path):
     sys.modules.pop('browser_control.service', None)
     module = importlib.import_module('browser_control.service')
     module.controller.transfers = TransferStore(tmp_path / 'api')
+    tmp_path.chmod(0o700)
+    monkeypatch.setenv('STARS_BROWSER_PASSKEY_DB', str(tmp_path/'credentials.sqlite3'))
     monkeypatch.setenv('STARS_BROWSER_UI_SECRET', 's' * 48)
     monkeypatch.setenv('STARS_BROWSER_MCP_TOKEN', 'm' * 48)
     monkeypatch.setenv('STARS_BROWSER_ALLOWED_HOST', 'private.ts.net')
@@ -180,6 +182,9 @@ async def test_service_upload_download_auth_and_file_scope(service_module):
 async def test_stream_emits_repeated_jpeg_frames_and_releases_gate(service_module):
     calls = 0
     class Request:
+        from browser_control.security import issue_session
+        cookies = {'stars_browser_session': issue_session('s' * 48)}
+        method = 'GET'
         async def is_disconnected(self):
             nonlocal calls
             calls += 1
@@ -261,3 +266,55 @@ async def test_new_mcp_chunk_tools_all_grant_gated(service_module):
     await tools['browser_upload_append'](record['id'], 0, base64.b64encode(b'data').decode())
     record = await tools['browser_upload_finish'](record['id'])
     assert record['size'] == 4
+
+
+@pytest.mark.asyncio
+async def test_manual_challenge_exchange_and_passkey_enrollment(service_module,monkeypatch,tmp_path):
+    import re
+    from browser_control import pairing as pairing_module
+    from browser_control.passkeys import RECOVERY
+    root=tmp_path/"pairing"
+    monkeypatch.setattr(pairing_module,"PAIR_ROOT",root)
+    monkeypatch.setattr(service_module,"pairing",pairing_module.PairingStore())
+    monkeypatch.setenv("STARS_BROWSER_PASSKEY_DB",str(tmp_path/"credentials.db"))
+    monkeypatch.setenv("STARS_BROWSER_PUBLIC_ORIGIN","https://private.ts.net")
+    headers={"Origin":"https://private.ts.net","X-Stars-Browser-UI":"1"}
+    transport=httpx.ASGITransport(app=service_module.app)
+    async with httpx.AsyncClient(transport=transport,base_url="https://private.ts.net") as owner, httpx.AsyncClient(transport=transport,base_url="https://private.ts.net") as other:
+        res=await owner.post("/pair/request",headers=headers)
+        assert res.status_code==303
+        pending=await owner.get("/pair/finish")
+        assert pending.status_code==200
+        code=re.search(r">([0-9A-F]{10})</strong>",pending.text).group(1)
+        assert (await other.get("/pair/finish")).status_code==410
+        assert (await owner.get("/api/files")).status_code==401
+        marker=root/("approved-"+code)
+        marker.touch(mode=0o600)
+        assert (await other.get("/pair/finish")).status_code==410
+        approved=await owner.get("/pair/finish")
+        assert approved.status_code==303
+        assert not marker.exists()
+        assert owner.cookies.get(RECOVERY)
+        assert (await owner.get("/")).status_code==200
+        assert (await owner.post("/passkeys/register/options",headers=headers)).status_code==200
+        assert (await owner.get("/pair/finish")).status_code==410
+        assert (await other.get("/api/files")).status_code==401
+
+@pytest.mark.asyncio
+async def test_unattended_policy_does_not_authenticate_mcp_or_viewer(service_module,monkeypatch,tmp_path):
+    from browser_control import ai_policy
+    from browser_control.security import issue_session
+    monkeypatch.setenv("STARS_BROWSER_UNATTENDED_AI","1")
+    monkeypatch.setenv("STARS_BROWSER_PASSKEY_DB",str(tmp_path/"credentials.db"))
+    monkeypatch.setattr(ai_policy,"_runtime_revoked",False)
+    ai_policy.set_revoked(False)
+    transport=httpx.ASGITransport(app=service_module.app)
+    async with httpx.AsyncClient(transport=transport,base_url="https://private.ts.net") as client:
+        assert (await client.get("/api/files")).status_code==401
+        assert (await client.post("/mcp/mcp")).status_code==401
+        client.cookies.set("stars_browser_session",issue_session("s"*48))
+        assert (await client.post("/mcp/mcp")).status_code==401
+        assert (await client.get("/api/files")).status_code==200
+        client.cookies.clear()
+        assert (await client.get("/api/files",headers={"Authorization":"Bearer "+"m"*48})).status_code==401
+        service_module.controller.require_mcp_write()

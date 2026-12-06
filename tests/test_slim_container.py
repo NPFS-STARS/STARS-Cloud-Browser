@@ -22,7 +22,7 @@ def test_compose_locks_down_private_port_and_process():
     assert 'no-new-privileges:true' in c
     assert 'cap_drop:' in c and '- ALL' in c
     assert 'enable_ipv6: false' in c
-    assert 'restart: unless-stopped' in c
+    assert 'restart: "no"' in c  # firewall-first startup guard owns restarts
     assert 'shm_size: 256m' in c
     assert 'privileged: true' not in c
     assert 'network_mode: host' not in c

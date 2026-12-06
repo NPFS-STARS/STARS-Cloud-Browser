@@ -1,0 +1,49 @@
+"""Disposable offline shared-session acceptance. No real website or account."""
+import asyncio
+import os
+from . import service
+from .privacy import PrivacyLatch
+from .manual_control import ManualControl
+
+async def main():
+    if os.environ.get("STARS_BROWSER_OFFLINE_SMOKE") != "1":
+        raise RuntimeError("Run only in a disposable offline test container")
+    controller = service.controller
+    manual = service.manual
+    tool = service.mcp._tool_manager.get_tool
+    await controller.start()
+    try:
+        page = controller._page()
+        await page.set_content('<title>Handoff test</title><button id="button" onclick="this.textContent=\'Human clicked\'">Initial</button>')
+        assert "Initial" in await tool("browser_snapshot").fn()
+        initial = await tool("browser_status").fn()
+        assert (await tool("browser_request_human").fn())["ai_paused"]
+        for name in ("browser_snapshot", "browser_screenshot", "browser_status", "browser_files"):
+            try:
+                await tool(name).fn()
+            except PermissionError:
+                pass
+            else:
+                raise AssertionError(f"AI read escaped: {name}")
+        await manual.change("synthetic-owner", "take")
+        await controller.click(selector="#button")
+        manual.until = 0
+        assert manual.private()
+        reopened = ManualControl(PrivacyLatch(), PrivacyLatch("intervention_mode"))
+        assert reopened.control_state()["ai_paused"]
+        await manual.change("synthetic-owner", "take")
+        await manual.change("synthetic-owner", "release")
+        assert controller._page() is page
+        assert (await tool("browser_status").fn())["url"] == initial["url"]
+        assert "Human clicked" in await tool("browser_snapshot").fn()
+        await manual.change("synthetic-owner", "secure_take")
+        await manual.change("synthetic-owner", "secure_release", scrub=controller.clear_sensitive_tabs)
+        assert len(controller.context.pages) == 1
+        assert controller._page().url == "about:blank"
+        assert not manual.private()
+        print("PASS: real graphical browser, registered MCP pause, owner click, durable latch, same-page release, secure neutral-tab cleanup")
+    finally:
+        await controller.stop()
+
+if __name__ == "__main__":
+    asyncio.run(main())

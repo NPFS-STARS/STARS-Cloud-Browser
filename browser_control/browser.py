@@ -9,6 +9,8 @@ from typing import Any
 
 from .security import UnsafeURL, validate_target
 from .transfers import TransferStore
+from . import ai_policy
+from .backend_config import BackendConfig
 
 
 class BrowserController:
@@ -22,11 +24,13 @@ class BrowserController:
         self.width, self.height = 1280, 800
         self.view_mode = "desktop"
         self.transfers = TransferStore()
+        self.backend = None
 
     async def start(self) -> None:
         from playwright.async_api import async_playwright
         self.playwright = await async_playwright().start()
-        profile = Path(os.environ.get("STARS_BROWSER_PROFILE", "/data/profile"))
+        self.backend = BackendConfig.from_environment()
+        profile = self.backend.profile
         profile.mkdir(parents=True, exist_ok=True)
         # Explicit system Chromium path avoids Playwright's separate browser
         # download. Fail closed if the requested Chromium sandbox cannot start.
@@ -34,7 +38,7 @@ class BrowserController:
         sandbox = os.environ.get("STARS_BROWSER_CHROMIUM_SANDBOX", "1") == "1"
         launch_options = {"executable_path": browser_path} if browser_path else {}
         self.context = await self.playwright.chromium.launch_persistent_context(
-            str(profile), headless=True, chromium_sandbox=sandbox,
+            str(profile), headless=not self.backend.graphical, chromium_sandbox=sandbox,
             **launch_options,
             viewport={"width": self.width, "height": self.height},
             accept_downloads=True,
@@ -55,6 +59,22 @@ class BrowserController:
         if not self.context.pages:
             await self.context.new_page()
 
+    async def clear_sensitive_tabs(self) -> None:
+        """Neutral handoff: close all sensitive tabs before resuming AI.
+        Website cookies remain in the explicitly shared profile."""
+        async with self.lock:
+            old = list(self.context.pages)
+            await self.context.new_page()
+            for page in old:
+                await page.close(run_before_unload=False)
+            if len(self.context.pages) != 1 or self.context.pages[0].url != "about:blank":
+                raise RuntimeError("Privacy handoff could not verify a neutral tab")
+            # Prevent private downloads or staged input files from leaking to MCP.
+            # Viewer must save any wanted files before explicit secure release.
+            await self.transfers.close()
+            self.selected = 0
+            self.view_mode = "desktop"
+
     async def stop(self) -> None:
         if self.context:
             await self.context.close()
@@ -66,19 +86,29 @@ class BrowserController:
         page.on("download", self.transfers.observe_download)
 
     def allow_mcp_write(self, seconds: int) -> None:
-        if not isinstance(seconds, int) or seconds not in (0, 300, 900, 1800):
-            raise ValueError("Allowed grant durations: 0, 300, 900, 1800 seconds")
-        self.mcp_write_until = time.monotonic() + seconds if seconds else 0.0
+        if type(seconds) is not int or seconds not in (-1, 0, 300, 900, 1800):
+            raise ValueError("Allowed grant durations: 0, 300, 900, 1800 seconds; -1 for operator-enabled unattended access")
+        if seconds == -1:
+            ai_policy.set_revoked(False)
+            self.mcp_write_until = 0.0
+            return
+        if seconds == 0:
+            self.mcp_write_until = 0.0
+            ai_policy.set_revoked(True)
+            return
+        self.mcp_write_until = time.monotonic() + seconds
 
     def require_mcp_write(self) -> None:
-        if time.monotonic() >= self.mcp_write_until:
-            raise PermissionError("Browser interactions require a time-limited grant from the Tailnet viewer")
+        if not ai_policy.unattended() and time.monotonic() >= self.mcp_write_until:
+            raise PermissionError("Browser interactions require an owner grant or operator-enabled unattended access")
 
     def mcp_grant_remaining(self) -> int:
         return max(0, int(self.mcp_write_until - time.monotonic()))
 
     async def _guard_route(self, route: Any) -> None:
         try:
+            if self.backend is not None:
+                self.backend.check_url(route.request.url)
             await asyncio.wait_for(asyncio.to_thread(validate_target, route.request.url), timeout=5)
             await route.continue_()
         except (UnsafeURL, asyncio.TimeoutError):
@@ -101,9 +131,13 @@ class BrowserController:
             return {"url": p.url, "title": (await p.title())[:150],
                     "tab": self.selected, "tabs": await self._tabs(),
                     "viewport": viewport, "view_mode": self.view_mode,
-                    "mcp_grant_remaining": self.mcp_grant_remaining()}
+                    "mcp_grant_remaining": self.mcp_grant_remaining(),
+                    "mcp_unattended": ai_policy.unattended(),
+                    "mcp_unattended_configured": ai_policy.configured()}
 
     async def navigate(self, url: str) -> dict[str, Any]:
+        if self.backend is not None:
+            self.backend.check_url(url)
         await asyncio.wait_for(asyncio.to_thread(validate_target, url), timeout=5)
         async with self.lock:
             page = self._page()
@@ -216,12 +250,18 @@ class BrowserController:
             await self._page().keyboard.press(key)
             return self._page().url
 
-    async def scroll(self, dy: int) -> str:
+    async def scroll(self, dy: int, x: float | None = None, y: float | None = None) -> str:
         if not isinstance(dy,int) or abs(dy)>1600:
             raise ValueError("Scroll must be an integer within 1600 pixels")
         async with self.lock:
-            await self._page().mouse.wheel(0,dy)
-            return self._page().url
+            page = self._page()
+            if x is not None or y is not None:
+                view = page.viewport_size or {"width": self.width, "height": self.height}
+                if x is None or y is None or not 0 <= x < view["width"] or not 0 <= y < view["height"]:
+                    raise ValueError("Scroll coordinates outside viewport")
+                await page.mouse.move(x, y)
+            await page.mouse.wheel(0,dy)
+            return page.url
 
     async def tab_new(self) -> int:
         async with self.lock:

@@ -15,7 +15,7 @@
         <div class="brandmark" aria-hidden="true">✦</div>
         <div class="identity-text">
           <strong>STARS <span>Cloud Browser</span></strong>
-          <small>Private remote workspace</small>
+          <small>AI browser · human-assisted</small>
         </div>
       </div>
       <div class="connection">
@@ -61,13 +61,16 @@
           <h1>Browser viewport</h1>
         </div>
         <div class="viewer-actions">
+          <button id="takeControl" class="primary-btn" type="button">Take control ⛶</button>
+          <button id="secureControl" class="primary-btn" type="button">Secure sign-in</button>
           <span id="livePill" class="live-pill" aria-live="polite">LIVE</span>
           <button id="jumpFiles" type="button" class="shortcut-btn">Files <span id="filesCount" class="counter" aria-label="Staged files">0</span></button>
           <button id="jumpGrant" type="button" class="shortcut-btn"><span id="aiPill">AI locked</span></button>
         </div>
       </div>
+      <div class="manual-toolbar" id="manualToolbar" hidden><strong id="manualLabel">Manual control</strong><button id="secureStart" type="button">Private sign-in</button><button id="manualKeyboard" type="button">Keyboard</button><button id="manualCompact" type="button">Fit phone</button><button id="releaseControl" type="button">Return to AI</button></div>
       <div id="workspace">
-        <img id="screen" alt="Remote Chromium viewport. Tap to click the webpage." draggable="false">
+        <img id="screen" alt="Remote browser viewport. Tap to click the webpage." draggable="false">
       </div>
       <div class="statusbar">
         <span class="status-dot" aria-hidden="true"></span>
@@ -86,7 +89,7 @@
           <div class="action-line">
             <button id="liveSwitch" type="button" class="secondary-btn">Stop live</button>
             <label class="field-inline" for="liveFps">FPS
-              <select id="liveFps" aria-label="Live frames per second"><option>1</option><option selected>2</option><option>3</option></select>
+              <select id="liveFps" aria-label="Live frames per second"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option></select>
             </label>
             <span id="liveState" class="subtle-state">Live view</span>
           </div>
@@ -127,7 +130,7 @@
       <details class="panel card" id="accessPanel">
         <summary>
           <span class="panel-icon" aria-hidden="true">✧</span>
-          <span class="panel-heading"><strong>AI access</strong><small>Explicit, temporary control over browser actions</small></span>
+          <span class="panel-heading"><strong>AI access</strong><small>Owner-controlled temporary or unattended access</small></span>
           <span class="chevron" aria-hidden="true">⌄</span>
         </summary>
         <div class="panel-content">
@@ -142,11 +145,14 @@
             </label>
             <button id="grant" class="primary-btn" type="button">Allow AI</button>
             <button id="revoke" class="danger-btn" type="button">Revoke</button>
+            <button id="resumeUnattended" class="secondary-btn" type="button" hidden>Resume unattended</button>
           </div>
-          <p class="helper-text">AI control is locked by default. Permission expires automatically, and you can revoke it at any time.</p>
+          <p class="helper-text">AI control is locked by default unless the VPS operator explicitly enables unattended access. Revoke stops new AI-controlled actions and persists across restarts. Website permissions and consequential-action approvals still apply.</p>
         </div>
       </details>
     </div>
+    <p><a href="/passkeys/setup">Device passkeys and recovery</a></p>
+    <p class="privacy-note">Take control pauses all AI browser reads and writes, including after disconnect or lease expiry. Return to AI explicitly resumes the same permitted task. Use Secure sign-in for credentials and sensitive input. Ending it closes remote tabs and clears temporary transfers (save wanted files first); site cookies remain in this shared profile. Google account authorization should use your device’s regular browser and supported APIs.</p>
     <p class="privacy-note">Private Tailnet-only session. Live images pause when the page is hidden. Website content and transferred files are untrusted.</p>
   </main>
 
