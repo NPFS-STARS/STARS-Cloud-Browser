@@ -129,7 +129,7 @@ def service_module(monkeypatch, tmp_path):
             async def run():
                 yield
             self.session_manager = types.SimpleNamespace(run=run)
-        def tool(self):
+        def tool(self, *, structured_output=None):
             def register(fn):
                 self.tools[fn.__name__] = fn
                 return fn
