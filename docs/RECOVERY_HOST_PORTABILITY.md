@@ -27,6 +27,12 @@ Run `python3 security/recovery_host_preflight.py` with a local Docker context. F
 
 The optional compose.recovery-portability.yaml overlay requires a CPU ceiling supplied by the operator and places configuration/cache directories in the existing bounded temporary filesystem. It must be reviewed together with resolved Compose settings before use. Do not apply it to the already-qualified RC1 production artifact without a new review. It is not a substitute for recovery or ingress gates. The default compose file remains unchanged.
 
+### Offline failure classification
+
+Pipe a relevant local log excerpt into `python3 security/recovery_host_preflight.py --classify-log`. This mode never invokes Docker and reports distinct known failure signatures without echoing raw log contents. Input is limited to 1 MiB; larger inputs fail explicitly. An unclassified result is not a pass, and classified results never grant release eligibility.
+
+The XDG overlay is intended for disposable synthetic qualification only. Do not use it to establish fidelity of restored persistent Chromium configuration; restoration must preserve and separately verify the matching production XDG paths and state.
+
 ## Required regression and approval
 
 Use the same pinned image for a synthetic offline acceptance matrix on both hosts. Record effective UID, capabilities, AppArmor enforcement, seccomp, no-new-privileges, read-only root, resource ceilings, Chromium sandbox report, local rendering and capture, clean restart/shutdown and prohibited-operation denial. No external browsing or recovered state is needed for these initial checks. Review kernel audit for unexpected denials and record failures without relaxing controls. Independent administrator approval and separate exact-artifact recovery/application and production-network acceptance remain required.
