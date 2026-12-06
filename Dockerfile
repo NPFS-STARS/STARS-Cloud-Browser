@@ -14,10 +14,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 # Install ONLY distro Chromium and required CA/fonts; Debian supplies native libs.
 # Xvfb is a local-only optional graphical display. No VNC or public debugging port.
+COPY security/debian-security-floors.txt scripts/check_debian_security_floors.py /tmp/stars-build/
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
        chromium ca-certificates fonts-liberation xvfb xauth \
-    && rm -rf /var/lib/apt/lists/* /var/cache/apt/* \
+       libzstd1 libpam-modules libpam-modules-bin libpam-runtime libpam0g zlib1g \
+    && dpkg-query -W > /tmp/stars-build/debian-inventory.txt \
+    && python /tmp/stars-build/check_debian_security_floors.py \
+       --floor /tmp/stars-build/debian-security-floors.txt \
+       --inventory /tmp/stars-build/debian-inventory.txt \
+    && rm -rf /tmp/stars-build /var/lib/apt/lists/* /var/cache/apt/* \
     && groupadd -g 10001 browser \
     && useradd -u 10001 -g browser -d /home/browser -M -s /usr/sbin/nologin browser \
     && install -d -m 0700 -o browser -g browser /home/browser /home/browser/.cache /data /data/profile /data/passkeys
