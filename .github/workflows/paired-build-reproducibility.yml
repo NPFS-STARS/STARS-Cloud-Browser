@@ -1,0 +1,91 @@
+name: Paired clean-build reproducibility
+on:
+  pull_request:
+    paths:
+      - 'Dockerfile'
+      - 'requirements*.lock'
+      - 'requirements.txt'
+      - 'browser_control/**'
+      - 'security/**'
+      - 'scripts/**'
+      - '.github/workflows/paired-build-reproducibility.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: paired-build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  replica:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        replica: [a, b]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Independent no-cache image build
+        run: |
+          set -eu
+          revision="$(git rev-parse HEAD)"
+          docker build --no-cache --label "org.opencontainers.image.revision=$revision" --build-arg STARS_INSTALL_CHROME=0 -t stars-repro-review .
+          mkdir -p evidence
+          printf '%s\n' "$revision" > evidence/revision
+          docker image inspect --format '{{.Id}}' stars-repro-review > evidence/image-id
+          docker image inspect --format '{{json .RootFS.Layers}}' stars-repro-review > evidence/rootfs-layers.json
+          docker image inspect --format '{{json .Config}}' stars-repro-review > evidence/image-config.json
+          docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges:true --entrypoint python stars-repro-review -m pip freeze > evidence/python-packages.txt
+          docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges:true --entrypoint dpkg-query stars-repro-review -W > evidence/debian-packages.txt
+          python3 scripts/check_dependency_lock.py --inventory evidence/python-packages.txt
+          python3 scripts/check_debian_security_floors.py --floor security/debian-security-floors.txt --inventory evidence/debian-packages.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paired-build-evidence-${{ matrix.replica }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
+  compare:
+    needs: replica
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: paired-build-evidence-a
+          path: a
+      - uses: actions/download-artifact@v4
+        with:
+          name: paired-build-evidence-b
+          path: b
+      - name: Compare exact revision, inventories, image config, layers and identity
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          names = ("revision", "python-packages.txt", "debian-packages.txt",
+                   "image-config.json", "rootfs-layers.json", "image-id")
+          results = {name: (Path("a", name).read_bytes() == Path("b", name).read_bytes())
+                     for name in names}
+          report = {"same_revision": results["revision"],
+                    "matching_python_inventory": results["python-packages.txt"],
+                    "matching_debian_inventory": results["debian-packages.txt"],
+                    "matching_config": results["image-config.json"],
+                    "matching_rootfs_layers": results["rootfs-layers.json"],
+                    "matching_image_id": results["image-id"],
+                    "all_comparisons_pass": all(results.values()),
+                    "release_eligible": False}
+          Path("paired-report.json").write_text(json.dumps(report, indent=2) + "\n")
+          print(json.dumps(report, indent=2))
+          if not all(results.values()):
+              raise SystemExit("Reproducibility difference: preserve both evidence sets")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paired-build-comparison
+          path: paired-report.json
+          if-no-files-found: error
+          retention-days: 7
