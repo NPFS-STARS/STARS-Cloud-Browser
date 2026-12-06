@@ -45,8 +45,11 @@ RUN case "$STARS_INSTALL_CHROME" in \
     *) exit 1 ;; esac
 
 WORKDIR /app
-COPY requirements.txt requirements.lock /app/
-RUN python -m pip install --no-cache-dir -r /app/requirements.txt -c /app/requirements.lock \
+COPY requirements.txt requirements.lock requirements.wheels-linux-amd64-cp312.lock /app/
+RUN test "$(dpkg --print-architecture)" = amd64 \
+    && python -c 'import sys; assert sys.version_info[:2] == (3, 12)' \
+    && python -m pip install --no-cache-dir --require-hashes --only-binary=:all: --no-compile \
+       -r /app/requirements.wheels-linux-amd64-cp312.lock \
     && python -m pip check
 COPY --chown=browser:browser browser_control /app/browser_control
 
