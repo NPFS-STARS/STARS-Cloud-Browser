@@ -14,3 +14,11 @@ Graphical Chromium is the default in the development Compose candidate. Existing
 
 ## Acceptance and promotion
 Run the complete inherited suite plus shared-session tests (including actual FastMCP dispatch and authenticated viewer routes). Run an offline graphical browser interaction test, grant expiry/revocation, credential and file scrub, process restart and device takeover acceptance. Production upgrade requires independent artifact acceptance, protected backup of profile and passkey DB, firewall verification, owner approval and rollback that never downgrades through an active latch. Existing v0.6 rollback image preserved; no production change in this branch. PS-065 remains the engineering record; source, CI and live evidence must be separated.
+
+## Qualification record — 2026-12-05 Pacific time
+
+- Run [47607305214](https://github.com/NPFS-STARS/STARS-Cloud-Browser/actions/runs/47607305214): 136 policy tests passed; both browser smoke tests passed. The added HTTP/MCP probe failed because its control-state response did not meet the structured-output contract.
+- Run [47609168040](https://github.com/NPFS-STARS/STARS-Cloud-Browser/actions/runs/47609168040), revision `41b00cedf842f7f99e587a1fe3539e271a54bf9a`: Chromium and official Chrome passed both the graphical handoff smoke and the real HTTP/MCP service-process restart probe. The remaining six policy-test setup errors all reported that FakeMCP.tool did not accept the structured_output keyword; 130 policy tests passed. The fixture correction is commit `248ee53dd586266af4f3d98025887dc396f2b94e`, awaiting regression confirmation. This is not a runtime failure of either engine.
+- Commit `24cced2ea91d8e46fc3248b15cd687be66e20ded` extends the disposable runtime probe to test ordinary intervention requested over MCP, restart persistence, redacted status, lease reacquisition, refusal of release by another viewer, and explicit owner release. This extension is source-staged, not yet qualified.
+
+All integration runs used disposable offline containers, synthetic credentials and temporary state. Neither host-network acceptance, physical phone/passkey acceptance nor live deployment is established by these results. Production approval gates remain mandatory. WebRTC/audio and Firefox automation are not implemented or qualified by these runs.
