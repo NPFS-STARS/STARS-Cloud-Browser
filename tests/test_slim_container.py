@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_slim_glibc_debian_and_system_chromium_only():
     contents = (ROOT / "Dockerfile").read_text()
-    assert "FROM python:3.12-slim-bookworm" in contents
+    assert "FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016\n" in contents
     assert "chromium ca-certificates fonts-liberation" in contents
     assert "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1" in contents
     assert "STARS_BROWSER_EXECUTABLE=/usr/bin/chromium" in contents
