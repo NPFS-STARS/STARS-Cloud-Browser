@@ -1,0 +1,9 @@
+# Opt-in recovery-host qualification only. A separately reviewed and loaded
+# enforcing profile is required; no fallback to unconfined operation.
+# Do not select this overlay for production until host acceptance is recorded.
+services:
+  browser:
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=/opt/stars-cloud-browser/security/seccomp_profile.json
+      - apparmor=stars-cloud-browser
