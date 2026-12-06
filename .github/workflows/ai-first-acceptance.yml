@@ -4,6 +4,7 @@ on:
     paths:
       - 'browser_control/**'
       - 'tests/**'
+      - 'scripts/release_guard.py'
       - 'Dockerfile'
       - 'compose.yaml'
       - '.github/workflows/ai-first-acceptance.yml'
@@ -67,3 +68,24 @@ jobs:
             -e STARS_BROWSER_ALLOWED_HOST=test.example.ts.net \
             --entrypoint xvfb-run stars-ai-first-test -a -s '-screen 0 1280x900x24 -nolisten tcp' \
             python -m browser_control.handoff_smoke
+      - name: Exact-image service restart and privacy acceptance
+        env:
+          EXECUTABLE: ${{ matrix.executable }}
+        run: |
+          set -eu
+          probe="$(python3 -c 'from scripts.release_guard import RUNTIME_PROBE; print(RUNTIME_PROBE)')"
+          docker run --rm --network none --read-only --init \
+            --user 10001:10001 --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --security-opt seccomp=security/seccomp_profile.json \
+            --memory 1200m --cpus 1.25 --pids-limit 160 --shm-size 256m \
+            --tmpfs /tmp:size=192m,mode=1777,nosuid,nodev \
+            --tmpfs /data/profile:size=128m,uid=10001,gid=10001,mode=0700,nosuid,nodev \
+            --tmpfs /data/passkeys:size=16m,uid=10001,gid=10001,mode=0700,nosuid,nodev \
+            --tmpfs /home/browser/.cache:size=64m,uid=10001,gid=10001,mode=0700,nosuid,nodev \
+            -e STARS_BROWSER_RENDER_MODE=graphical \
+            -e STARS_BROWSER_PROFILE_ROLE=shared \
+            -e STARS_BROWSER_EXECUTABLE="$EXECUTABLE" \
+            -e STARS_BROWSER_CHROMIUM_SANDBOX=1 \
+            -e STARS_BROWSER_UNATTENDED_AI=0 \
+            --entrypoint python stars-ai-first-test -c "$probe"
