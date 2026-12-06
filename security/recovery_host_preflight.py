@@ -6,10 +6,13 @@ import subprocess
 import sys
 
 def assess(info, requested=1.25):
+    if not isinstance(info, dict):
+        raise ValueError("Docker info must be a JSON object")
     n = info.get("NCPU")
     if isinstance(n, bool) or not isinstance(n, int) or n < 1:
         raise ValueError("Docker did not report a valid CPU count")
-    if not math.isfinite(requested) or requested < 0.01 or requested > 1.25:
+    if (isinstance(requested, bool) or not isinstance(requested, (int, float))
+            or not math.isfinite(requested) or requested < 0.01 or requested > 1.25):
         raise ValueError("CPU ceiling must be between 0.01 and 1.25")
     opts = info.get("SecurityOptions", [])
     if not isinstance(opts, list) or not all(isinstance(x, str) for x in opts):
@@ -26,19 +29,35 @@ def assess(info, requested=1.25):
         "release_eligible": False,
     }
 
-def classify(text):
-    """Classify known failure signatures without assuming they share a cause."""
+def classify_all(text):
+    """Report distinct signatures in a bounded log; never echo log contents."""
     s = text.lower()
-    if "operation=\"userns_create\"" in s and "apparmor=\"denied\"" in s:
-        return "APPARMOR_NAMESPACE_DENIAL"
+    findings = []
+    if any('operation="userns_create"' in line and 'apparmor="denied"' in line
+           for line in s.splitlines()):
+        findings.append("APPARMOR_NAMESPACE_DENIAL")
     if "chrome_crashpad_handler: --database is required" in s:
-        return "CRASHPAD_CONFIG_PATH"
+        findings.append("CRASHPAD_CONFIG_PATH")
     if "range of cpus is from" in s:
-        return "CPU_LIMIT_REJECTED"
+        findings.append("CPU_LIMIT_REJECTED")
     if "result=timeout" in s:
-        return "TEMPORARY_SERVICE_TIMEOUT"
-    return "UNCLASSIFIED"
+        findings.append("TEMPORARY_SERVICE_TIMEOUT")
+    return findings or ["UNCLASSIFIED"]
 
+
+def classify(text):
+    """Retain the original single-result interface."""
+    return classify_all(text)[0]
+
+
+MAX_LOG_BYTES = 1024 * 1024
+
+
+def read_bounded_log(stream):
+    data = stream.read(MAX_LOG_BYTES + 1)
+    if len(data) > MAX_LOG_BYTES:
+        raise ValueError("Log exceeds 1 MiB; supply a smaller excerpt")
+    return data.decode("utf-8", errors="replace")
 
 
 def main():
@@ -46,7 +65,18 @@ def main():
     parser.add_argument("--docker", default="docker", help="Docker client executable")
     parser.add_argument("--socket", help="Explicit local Unix socket")
     parser.add_argument("--cpu-ceiling", type=float, default=1.25)
+    parser.add_argument("--classify-log", action="store_true",
+                        help="Read a bounded log excerpt from stdin; no Docker call")
     args = parser.parse_args()
+    if args.classify_log:
+        try:
+            findings = classify_all(read_bounded_log(sys.stdin.buffer))
+        except (OSError, ValueError) as exc:
+            print("Log classification failed: " + str(exc), file=sys.stderr)
+            return 1
+        print(json.dumps({"findings": findings, "release_eligible": False,
+                          "chromium_sandbox_acceptance": "NOT_TESTED"}, indent=2))
+        return 0
     cmd = [args.docker]
     if args.socket:
         if not args.socket.startswith("/"):
