@@ -377,7 +377,17 @@ async def mcp_check(private):
         async with ClientSession(r,w) as session:
             await session.initialize()
             tools=(await session.list_tools()).tools
-            need({t.name for t in tools}==set(ARGS),"MCP tool inventory changed; update reviewed coverage")
+            control = {"browser_control_state", "browser_request_human"}
+            need({t.name for t in tools}==set(ARGS)|control,"MCP tool inventory changed; update reviewed coverage")
+            state = await session.call_tool("browser_control_state", {})
+            need(not state.isError,"control-state query failed")
+            # The two control-only tools are intentionally exempt from content denial.
+            # Their response must contain only the three boolean state flags.
+            payload = state.structuredContent
+            need(isinstance(payload,dict) and set(payload)=={
+                "ai_paused","human_intervention_requested","manual_active"} and
+                all(type(v) is bool for v in payload.values()),"unsafe control-state response")
+            need(payload["ai_paused"] is private,"control-state pause mismatch")
             if private:
                 for name,args in ARGS.items():
                     result=await session.call_tool(name,args)
@@ -479,7 +489,7 @@ def runtime_acceptance(tag, expected):
             try: run("docker","rm","-f",name,timeout=20)
             except Stop: print("Probe cleanup not confirmed: "+name)
             raise
-        print("PASS: "+mode+" auth, viewer isolation, all 20 MCP privacy denials, service restart, release.",flush=True)
+        print("PASS: "+mode+" auth, viewer isolation, all 20 content-tool privacy denials, control metadata, service restart, release.",flush=True)
     need(image(tag)["Id"]==expected,"Candidate tag changed during acceptance")
     print("NOT RUN: host egress negatives, physical passkeys, full concurrency/expiry suite, cold boot, restore, external acceptance.")
     print("NOT APPROVED: these exact-image observations require independent review; no release gates are promoted automatically.")
