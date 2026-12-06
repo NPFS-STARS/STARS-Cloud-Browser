@@ -6,6 +6,7 @@ import contextlib
 import hmac
 import os
 from pathlib import Path
+from typing_extensions import TypedDict
 
 from fastapi import FastAPI, Request, HTTPException, Depends, UploadFile, File
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
@@ -23,6 +24,12 @@ manual = ManualControl(PrivacyLatch(), PrivacyLatch('intervention_mode'))
 
 controller = BrowserController()
 STATIC = Path(__file__).parent / "static"
+
+class ControlState(TypedDict):
+    ai_paused: bool
+    human_intervention_requested: bool
+    manual_active: bool
+
 
 class Command(BaseModel):
     op: str
@@ -69,14 +76,14 @@ def build_mcp():
     from mcp.server.fastmcp import FastMCP
     mcp = FastMCP("STARS Cloud Browser", stateless_http=True, json_response=True)
 
-    @mcp.tool()
-    async def browser_control_state() -> dict:
+    @mcp.tool(structured_output=True)
+    async def browser_control_state() -> ControlState:
         """Return only control flags; available during a private human handoff."""
         async with manual.lock:
             return manual.control_state()
 
-    @mcp.tool()
-    async def browser_request_human() -> dict:
+    @mcp.tool(structured_output=True)
+    async def browser_request_human() -> ControlState:
         """Pause AI access and request human input. Never solve or circumvent site security challenges. Wait for an explicit owner release, and respect site policy."""
         return await manual.request_human()
 
