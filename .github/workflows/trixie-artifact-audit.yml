@@ -1,0 +1,117 @@
+name: Independent Trixie artifact audit
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/trixie-artifact-audit.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      REVISION: 154408c7a7a9720a6555e68fee37b008fb275ade
+      CANDIDATE_RUN: '47701301687'
+      CANDIDATE_ARTIFACT: '16008988507'
+      ARTIFACT_SHA256: 9a7205c317c4a0b1d6abc88f244ae0ddb19f1803d36d0d5d1a35a5d378947b16
+      IMAGE_ID: sha256:11dbbfcd50e12da632cc02fe864c6826146b2c8233275afddc78edbb66865174
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 154408c7a7a9720a6555e68fee37b008fb275ade
+          persist-credentials: false
+      - name: Verify exact artifact origin and content
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p audit candidate
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$CANDIDATE_ARTIFACT" > audit/artifact-metadata.json
+          python3 - <<'PY'
+          import json, os
+          a = json.load(open("audit/artifact-metadata.json"))
+          assert str(a["id"]) == os.environ["CANDIDATE_ARTIFACT"]
+          assert str(a["workflow_run"]["id"]) == os.environ["CANDIDATE_RUN"]
+          assert a["workflow_run"]["head_sha"] == os.environ["REVISION"]
+          assert a["digest"] == "sha256:" + os.environ["ARTIFACT_SHA256"]
+          assert not a["expired"]
+          PY
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$CANDIDATE_ARTIFACT/zip" > "$RUNNER_TEMP/candidate.zip"
+          printf '%s  %s\n' "$ARTIFACT_SHA256" "$RUNNER_TEMP/candidate.zip" | sha256sum -c -
+          python3 - <<'PY'
+          import os, zipfile
+          from pathlib import Path
+          expected = {"0.8.0-rc1-chromium.tar.gz", "debian-packages.txt", "python-packages.txt", "manifest.txt", "SHA256SUMS"}
+          with zipfile.ZipFile(Path(os.environ["RUNNER_TEMP"]) / "candidate.zip") as z:
+              assert len(z.infolist()) == len(expected) and set(z.namelist()) == expected
+              assert sum(i.file_size for i in z.infolist()) < 2 * 1024**3
+              z.extractall("candidate")
+          PY
+          python3 scripts/check_candidate_bundle.py candidate --revision "$REVISION" --run "$CANDIDATE_RUN" --image-id "$IMAGE_ID" > audit/bundle-check.json
+          docker load -i candidate/0.8.0-rc1-chromium.tar.gz
+          test "$(docker image inspect --format '{{.Id}}' stars-cloud-browser:0.8.0-rc1-local)" = "$IMAGE_ID"
+          docker image inspect "$IMAGE_ID" > audit/image-inspect.json
+          docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges:true --entrypoint dpkg-query "$IMAGE_ID" -W > audit/debian-packages.txt
+          docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges:true --entrypoint dpkg-query "$IMAGE_ID" -W -f='\${binary:Package}\t\${Version}\t\${source:Package}\t\${source:Version}\n' > audit/debian-source-map.tsv
+          docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges:true --entrypoint python "$IMAGE_ID" -m pip freeze > audit/python-packages.txt
+          cmp candidate/debian-packages.txt audit/debian-packages.txt
+          cmp candidate/python-packages.txt audit/python-packages.txt
+          python3 scripts/check_debian_security_floors.py --floor security/debian-security-floors.txt --inventory audit/debian-packages.txt
+          python3 scripts/check_dependency_lock.py --inventory audit/python-packages.txt
+      - name: Review installed source versions against Debian tracker
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --max-time 120 https://security-tracker.debian.org/tracker/data/json -o "$RUNNER_TEMP/debian-tracker.json"
+          sha256sum "$RUNNER_TEMP/debian-tracker.json" > audit/debian-tracker.sha256
+          python3 - <<'PY'
+          import collections, datetime, json, os, subprocess
+          from pathlib import Path
+          tracker = json.loads((Path(os.environ["RUNNER_TEMP"]) / "debian-tracker.json").read_text())
+          sources = set()
+          for line in Path("audit/debian-source-map.tsv").read_text().splitlines():
+              binary, version, source, source_version = line.split("\t")
+              assert all((binary, version, source, source_version))
+              sources.add((source, source_version))
+          findings = []
+          missing = []
+          for package, version in sorted(sources):
+              if package not in tracker:
+                  missing.append([package, version])
+                  continue
+              for cve, advisory in tracker[package].items():
+                  release = advisory.get("releases", {}).get("trixie")
+                  if not release:
+                      continue
+                  status = release.get("status", "unknown")
+                  fixed = release.get("fixed_version")
+                  if status == "resolved" and fixed and (fixed == "0" or subprocess.run(["dpkg", "--compare-versions", version, "ge", fixed]).returncode == 0):
+                      continue
+                  findings.append({"source": package, "installed": version, "advisory": cve, "status": status, "fixed_version": fixed, "urgency": release.get("urgency"), "nodsa": release.get("nodsa"), "nodsa_reason": release.get("nodsa_reason")})
+          Path("audit/debian-findings.json").write_text(json.dumps(findings, indent=2))
+          summary = {"checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(), "source_version_pairs": len(sources), "unresolved_or_unclassified_pairs": len(findings), "by_status": dict(collections.Counter(r["status"] for r in findings)), "by_urgency": dict(collections.Counter(str(r["urgency"]) for r in findings)), "source_pairs_without_tracker_record": missing, "release_eligible": False}
+          Path("audit/debian-summary.json").write_text(json.dumps(summary, indent=2))
+          print(json.dumps(summary, indent=2))
+          PY
+      - name: Review installed Python versions against OSV
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request
+          from pathlib import Path
+          packages = [line.split("==", 1) for line in Path("audit/python-packages.txt").read_text().splitlines()]
+          payload = {"queries": [{"package": {"name": n, "ecosystem": "PyPI"}, "version": v} for n, v in packages]}
+          request = urllib.request.Request("https://api.osv.dev/v1/querybatch", data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
+          with urllib.request.urlopen(request, timeout=120) as response:
+              result = json.load(response)
+          assert len(result["results"]) == len(packages)
+          assert not any(row.get("next_page_token") for row in result["results"]), "OSV results require pagination"
+          report = [{"package": n, "version": v, "advisories": row.get("vulns", [])} for (n, v), row in zip(packages, result["results"])]
+          Path("audit/python-osv.json").write_text(json.dumps(report, indent=2))
+          print(json.dumps({"python_packages": len(packages), "advisory_matches": sum(len(r["advisories"]) for r in report), "release_eligible": False}))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: independent-trixie-audit
+          path: audit/
+          if-no-files-found: error
