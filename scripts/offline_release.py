@@ -57,6 +57,7 @@ def validate(p, phase="draft"):
     for field in CONFIGS.values():
         g.need(isinstance(p.get(field),str) and g.SHA.fullmatch(p[field]),"Invalid "+field)
     g.need(isinstance(p.get("checkpoint_id"),str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}",p["checkpoint_id"]),"Invalid checkpoint")
+    g.backup_verification_deferred(p)
     if p["baseline"]=="stopped":
         for field,pattern in (("old_tag",g.TAG),("old_image",g.DIGEST),("old_boundary_sha256",g.SHA)):
             g.need(isinstance(p.get(field),str) and pattern.fullmatch(p[field]),"Invalid "+field)
@@ -120,14 +121,25 @@ def checkpoint(p):
     manifest=folder/"release-checkpoint.json";g.protected(manifest)
     g.need(g.digest(manifest)==p["checkpoint_sha256"],"Checkpoint digest mismatch")
     data=json.loads(manifest.read_text(),object_pairs_hook=g.unique_keys)
-    g.need(data.get("cutover_eligible") is True and data.get("independent_review_pending") is False,
-           "Independent recovery checkpoint not accepted")
+    deferred = g.backup_verification_deferred(p)
+    if not deferred:
+        g.need(data.get("cutover_eligible") is True and data.get("independent_review_pending") is False,
+               "Independent recovery checkpoint not accepted")
     if p["baseline"]=="absent":
         g.need(data.get("kind")=="preinstall-recovery" and data.get("baseline")=="absent"
                and "image" in data and data["image"] is None,"Wrong fresh recovery manifest")
     entries=data.get("files",{})
     required={"compose.yaml":p["compose_sha256"],"startup_guard.py":p["guard_sha256"],
               "seccomp_profile.json":p["seccomp_sha256"],"firewall.py":p["firewall_sha256"]}
+    if deferred:
+        g.verify_checkpoint_entries(folder, entries, required)
+        if p["baseline"]=="absent":
+            g.need(isinstance(entries.get("absence-evidence.json"),str)
+                   and g.SHA.fullmatch(entries["absence-evidence.json"]),
+                   "Missing preinstall absence evidence")
+            g.verify_checkpoint_entries(folder, entries, {"absence-evidence.json":entries["absence-evidence.json"]})
+        print("NOTICE: owner-deferred data backup verification; independent release gates unchanged.")
+        return folder
     g.need(isinstance(entries,dict) and all(entries.get(k)==v for k,v in required.items())
            and "restore-evidence.json" in entries and "rollback-evidence.json" in entries,
            "Incomplete offline recovery evidence")

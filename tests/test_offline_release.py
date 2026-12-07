@@ -264,3 +264,45 @@ def test_activation_start_failure_does_not_clear_journal(monkeypatch,tmp_path):
     with pytest.raises(g.Stop,match="injected"):o.activate(a)
     assert o.stopped(current["c"])
     assert json.loads(g.pending_path().read_text())["phase"]=="failure-stopped"
+
+
+@pytest.mark.parametrize("baseline",["stopped","absent"])
+def test_owner_deferred_backup_preserves_stage_and_activation_checks(monkeypatch,tmp_path,baseline):
+    p,plan,current,calls,fault,extras,put=fixture(monkeypatch,tmp_path,baseline)
+    folder=g.ROOT/"backups/fixture"
+    m=folder/"release-checkpoint.json"
+    data=json.loads(m.read_text())
+    data.update(cutover_eligible=False,independent_review_pending=True)
+    for name in ("restore-evidence.json","rollback-evidence.json","auth-backup","profile-backup","source-backup"):
+        (folder/name).unlink(missing_ok=True)
+        data["files"].pop(name,None)
+    if baseline=="stopped":
+        data["kind"]="configuration-only"
+    put(m,json.dumps(data))
+    p.update(checkpoint_sha256=g.digest(m),backup_verification="owner_deferred",
+             backup_risk_accepted=True,backup_risk_reason="Synthetic explicit owner decision")
+    put(plan,json.dumps(p))
+    assert o.checkpoint(p)==folder
+    for gate in g.REQUIRED:
+        q=copy.deepcopy(p);q["gates"][gate]="blocked"
+        with pytest.raises(g.Stop,match="incomplete"):
+            o.validate(q,"stage")
+    o.stage(plan)
+    rec=json.loads(g.pending_path().read_text())
+    assert rec["backup_verification"]=="owner_deferred"
+    assert rec["backup_risk_accepted"] is True
+    assert o.stopped(current["c"])
+    (folder/"firewall.py").write_text("changed")
+    with pytest.raises(g.Stop,match="changed"):
+        o.activate(approval(p,plan,put))
+    assert not current["c"]["State"]["Running"]
+
+
+def test_owner_deferred_backup_does_not_allow_unapproved_stage(monkeypatch,tmp_path):
+    p,plan,current,calls,fault,extras,put=fixture(monkeypatch,tmp_path,"stopped")
+    p.update(backup_verification="owner_deferred",backup_risk_accepted=True,
+             backup_risk_reason="Synthetic explicit owner decision",approved=False)
+    put(plan,json.dumps(p))
+    with pytest.raises(g.Stop,match="No offline stage"):
+        o.stage(plan)
+    assert not g.pending_path().exists()

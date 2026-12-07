@@ -310,3 +310,42 @@ def test_safe_command_errors(monkeypatch,error,expected):
     with pytest.raises(g.Stop,match=expected) as exc:
         g.run("docker","inspect","private")
     assert "private" not in str(exc.value)
+
+
+def test_owner_deferred_backup_policy_requires_explicit_acceptance_and_preserves_gates():
+    p=plan()
+    p["backup_verification"]="owner_deferred"
+    with pytest.raises(g.Stop,match="Explicit backup risk"):
+        g.validate_plan(p)
+    p.update(backup_risk_accepted=True,backup_risk_reason="Synthetic owner decision")
+    g.validate_plan(p)
+    for gate in g.REQUIRED:
+        q=copy.deepcopy(p)
+        q["gates"][gate]="blocked"
+        with pytest.raises(g.Stop,match="incomplete"):
+            g.validate_plan(q)
+
+
+def test_owner_deferred_backup_requires_matching_config_not_verified_data(monkeypatch,tmp_path):
+    p=plan()
+    monkeypatch.setattr(g,"ROOT",tmp_path)
+    monkeypatch.setattr(g,"protected",lambda *a,**k:None)
+    folder=tmp_path/"backups"/"fixture"
+    folder.mkdir(parents=True)
+    for name,key in (("compose.yaml","compose_sha256"),("startup_guard.py","guard_sha256"),
+                     ("seccomp_profile.json","seccomp_sha256")):
+        f=folder/name
+        f.write_text(name)
+        p[key]=g.digest(f)
+    m=folder/"release-checkpoint.json"
+    m.write_text(json.dumps({"kind":"configuration-only","image":OLD,"files":{
+        f.name:g.digest(f) for f in folder.iterdir()}}))
+    p["checkpoint_sha256"]=g.digest(m)
+    with pytest.raises(g.Stop,match="complete recovery"):
+        g.checkpoint(p)
+    p.update(backup_verification="owner_deferred",backup_risk_accepted=True,
+             backup_risk_reason="Synthetic explicit acceptance")
+    assert g.checkpoint(p)==folder
+    (folder/"compose.yaml").write_text("changed")
+    with pytest.raises(g.Stop,match="changed"):
+        g.checkpoint(p)

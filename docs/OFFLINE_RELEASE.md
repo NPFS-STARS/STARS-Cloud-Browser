@@ -37,3 +37,27 @@ Activation requires the matching journal phase and exact staged container ID, im
 ## Evidence limits
 
 Source/mock tests are not host acceptance. Real Docker Compose compatibility, host confinement, firewall negatives, restored application state, scheduler and owner/device acceptance remain required. A fresh host without a public IPv4 interface requires an independently qualified host policy; do not bypass the reference firewall guard. Existing older checkpoints may lack the additional files and require a new reviewed recovery checkpoint. Neither an audit-only PR nor a test pass authorizes deployment.
+
+
+## Owner-deferred data-backup verification
+
+Independent data-backup or application-restore verification is a recommended
+default, not an unavoidable requirement when the administrator explicitly
+accepts the risk for an exact protected release plan. The administrator may
+set `backup_verification` to `owner_deferred`, `backup_risk_accepted` to
+true, and `backup_risk_reason` to the recorded reason. Omission preserves the
+original required-verification policy. An unapproved draft cannot authorize a
+change. The plan and durable journal record the actual policy; an owner-deferred
+backup is never reported as a verified restore.
+
+This option still requires an intact, hash-pinned configuration checkpoint
+matching the installed Compose, startup guard, seccomp and firewall. For an
+absent baseline, absence evidence is still required. The same decision applies
+to staging and activation, and may not be changed between them. All eleven
+release gates, including independent administrative recovery access and a
+reviewed rollback plan, remain mandatory. Backup recovery itself may remain
+unverified; the rollback plan must disclose that limitation. This option does
+not permit removal of the only recoverable state, bypass of isolation,
+authentication, scheduler or owner-session controls, or fabrication of evidence.
+Existing backups need not be destroyed. A later owner can select required
+verification again. No production migration is performed by this policy change.
