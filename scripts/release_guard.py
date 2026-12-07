@@ -453,6 +453,14 @@ async def main():
                                json={"action":"secure_take"})).status_code==403,"cross-origin write accepted")
             need((await c.post("/api/manual",headers={"Cookie":a["Cookie"]},
                                json={"action":"secure_take"})).status_code==403,"missing CSRF accepted")
+            # Fresh store must remain private before an authenticated secure release.
+            await mcp_check(True)
+            r=await c.post("/api/manual",headers=a,json={"action":"release"})
+            need(r.status_code==409,"fresh store allowed ordinary release")
+            r=await c.post("/api/manual",headers=a,json={"action":"secure_take"})
+            need(r.status_code==200,"initial secure take failed")
+            r=await c.post("/api/manual",headers=a,json={"action":"secure_release"})
+            need(r.status_code==200 and r.json().get("privacy_active") is False,"initial secure release failed")
             await mcp_check(False)
             r=await c.post("/api/manual",headers=a,json={"action":"secure_take"})
             need(r.status_code==200 and r.json().get("privacy_active") is True,"privacy latch not engaged")
