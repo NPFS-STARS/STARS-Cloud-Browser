@@ -1,0 +1,39 @@
+# Offline release path (stopped upgrade or fresh install)
+
+Use this secondary path only when the service is intentionally stopped or the dedicated Compose project has never been installed. The original healthy-running upgrade remains unchanged. Never infer absence from a Docker failure.
+
+## Scope and prerequisites
+
+The reviewed `scripts/offline_release.py` and `scripts/release_guard.py` must be installed together via an approved host change. Docker, protected reference directory, reviewed Compose, startup guard, firewall, seccomp policy, root-only .env, release approval directory and checkpoint directory must already exist. This is not an unattended OS bootstrap or credential provisioning tool.
+
+- Stopped: exact existing container, image, volumes, network, ownership and containment must match. Only old/new image pins and the qualified 160-to-256 PID ceiling may change. Other boundary differences stop staging; separately review them instead of weakening comparison.
+- Absent: successful Docker listings must show no project containers, expected named volumes or network, including orphaned resources. Pre-provision the candidate-pinned Compose/guard and 256-task ceiling. Any residual project state requires recovery review, not a fresh-install label.
+- Import the independently reviewed exact candidate locally before running either path. No automatic pull/build or credential manipulation.
+- Independently coordinate scheduler and ingress before any staging; keep them quiesced until external acceptance or reviewed recovery. This helper shares the existing release lock/journal; it does not control unrelated schedulers.
+- Recovery checkpoint: stopped uses the existing complete-recovery format plus matching seccomp/firewall files, restore-evidence.json and rollback-evidence.json. Fresh uses preinstall-recovery, baseline absent, image null, matching config hashes, restore/rollback evidence and absence-evidence.json. Both require independent review, cutover_eligible true, independent_review_pending false and exact file hashes; no invented evidence. Fresh rollback means returning to a reviewed absent baseline, not deleting volumes indiscriminately.
+
+## Commands (reviewed operator, not authorization)
+
+```sh
+sudo python3 scripts/offline_release.py draft --baseline stopped --tag CANDIDATE_TAG --image-id EXACT_IMAGE_ID --checkpoint-id REVIEWED_CHECKPOINT --plan /opt/stars-cloud-browser/security/release-approvals/offline-stage.json
+sudo python3 scripts/offline_release.py test --plan /opt/stars-cloud-browser/security/release-approvals/offline-stage.json
+sudo python3 scripts/offline_release.py accept --plan /opt/stars-cloud-browser/security/release-approvals/offline-stage.json
+```
+
+Use `--baseline absent` instead for a clean first deployment. Draft is exclusive, root-only and unapproved. It collects configuration/boundary digests without emitting private values. Test is read-only; accept launches disposable probes with no production volumes or network. Neither promotes gates. A protected independent stage approval must satisfy all 11 existing gates, exact checkpoint and expiry within 24 hours.
+
+```sh
+sudo python3 scripts/offline_release.py stage --plan /opt/stars-cloud-browser/security/release-approvals/offline-stage.json
+```
+
+Stage prompts for the exact candidate ID, rechecks inputs, writes a durable shared journal, creates the candidate stopped, checks boundaries, and applies/checks the pinned scoped firewall. No browser is started. It outputs a protected staged boundary digest. Independently review the resulting container, firewall and recovery path. Create a separate protected activation plan from the stage plan, adding activation_approved=true, target_boundary_sha256 equal to the verified staged digest, activation_evidence_ref, and refreshed short expiry. All other stage fields must remain identical.
+
+```sh
+sudo python3 scripts/offline_release.py activate --plan /opt/stars-cloud-browser/security/release-approvals/offline-activate.json
+```
+
+Activation requires the matching journal phase and exact staged container ID, image, resources, security boundary, pins, protected checkpoint and firewall. Starts the inspected container ID, never compose up. Local health and boundary checks leave external acceptance pending. Both paths fail closed; a failed or interrupted journal must be reconciled under the independently approved recovery procedure. There is no force mode, automatic downgrade, destructive cleanup or journal-clear command.
+
+## Evidence limits
+
+Source/mock tests are not host acceptance. Real Docker Compose compatibility, host confinement, firewall negatives, restored application state, scheduler and owner/device acceptance remain required. A fresh host without a public IPv4 interface requires an independently qualified host policy; do not bypass the reference firewall guard. Existing older checkpoints may lack the additional files and require a new reviewed recovery checkpoint. Neither an audit-only PR nor a test pass authorizes deployment.
