@@ -11,15 +11,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      REVISION: 48b3c5e61c69e42d64e9a6073ade3ea418b41559
-      CANDIDATE_RUN: '47704960912'
-      CANDIDATE_ARTIFACT: '16009779403'
-      ARTIFACT_SHA256: 90167e9f05b983001d126e97c9cfc7b3620b202abf35ccf2ef1fdf8c792be1f9
-      IMAGE_ID: sha256:af2e342ba4220153190ce42430a68893fc2b10ada61adcfff3acbc7e9f663233
+      REVISION: 04e011bf1fa3fe402d81f5ca3c3aa95df947e807
+      CANDIDATE_RUN: '47744875188'
+      CANDIDATE_ARTIFACT: '16027996483'
+      ARTIFACT_SHA256: 44785573544c4d1a9b054272f0ec40cf1ff22042f1729294b0b0203bdeda1588
+      IMAGE_ID: sha256:0e0b2783e758895187570dec72cffc2b53a39a27bf361bc7d428653e649bdb5b
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 48b3c5e61c69e42d64e9a6073ade3ea418b41559
+          ref: 04e011bf1fa3fe402d81f5ca3c3aa95df947e807
           persist-credentials: false
       - name: Verify exact artifact origin and content
         env:
