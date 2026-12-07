@@ -17,6 +17,7 @@ MAX_FILES = 12
 MAX_MCP_BYTES = 256 * 1024
 FILE_TTL = 30 * 60
 CHUNK = 256 * 1024
+DOWNLOAD_TIMEOUT = 180
 
 
 def safe_name(name: str) -> str:
@@ -180,17 +181,25 @@ class TransferStore:
         # Save to a path inside the bounded tmpfs; Chromium's download temp
         # storage is also there. Check size before advertising the file.
         try:
-            await download.save_as(str(rec.path))
+            await asyncio.wait_for(download.save_as(str(rec.path)), timeout=DOWNLOAD_TIMEOUT)
             size = rec.path.stat().st_size
             async with self.lock:
                 self._reserve(size)
                 rec.size = size
                 rec.state = 'ready'
+        except asyncio.CancelledError:
+            rec.path.unlink(missing_ok=True)
+            raise
         except Exception:
             rec.path.unlink(missing_ok=True)
             async with self.lock:
                 rec.state = 'failed'
                 rec.error = 'Download failed or exceeds the transfer quota'
+            if hasattr(download, 'cancel'):
+                try:
+                    await asyncio.wait_for(download.cancel(), timeout=5)
+                except Exception:
+                    pass
 
     def observe_download(self, download: Any) -> None:
         task = asyncio.create_task(self.add_download(download))
