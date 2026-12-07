@@ -4,8 +4,11 @@ const showStatus = message => { $('status').textContent = message; };
 let inflight = false;
 let viewport = { width: 1280, height: 800 };
 let pollTimer;
-let wantLive = true;
+let wantLive = false;
 let liveConnected = false;
+let previewAllowed = false;
+let previewTimer;
+let snapshotPending = false;
 let manualOwned = false;
 let privacyActive = false;
 let secureActive = false;
@@ -45,7 +48,9 @@ async function refresh() {
     if (privacyActive && !data.manual_owned) {
       if (manualOwned) finishManualUI();
       $('aiPill').textContent = secureActive ? 'Privacy locked' : 'AI waiting for you';
-      $('screen').removeAttribute('src'); liveConnected = false;
+      previewAllowed = false;
+      stopPreview();
+      syncLive();
       showStatus(secureActive ? 'Secure sign-in remains paused. Choose Secure sign-in to regain control.' : 'AI paused. Tap Take control to continue, or Secure sign-in for sensitive input.');
       return;
     }
@@ -69,12 +74,12 @@ async function refresh() {
     $('aiPill').textContent = secureActive ? 'Private sign-in' : privacyActive ? 'AI paused · human control' : unattended ? 'AI unattended' : remaining > 0 ? 'AI enabled' : 'AI locked';
     $('resumeUnattended').hidden = !data.mcp_unattended_configured || unattended;
     showStatus(`${data.title || 'New tab'} · ${data.url}`);
-    if (!liveConnected) {
-      // Keep fallback images on the same authenticated origin. Blob URLs are
-      // intentionally disallowed by the viewer's strict img-src CSP policy.
-      $('screen').src = '/api/screenshot?format=jpeg&refresh=' + Date.now();
-    }
+    previewAllowed = !privacyActive || manualOwned;
+    syncLive();
   } catch(err) {
+    previewAllowed = false;
+    stopPreview();
+    syncLive();
     document.documentElement.dataset.connection = 'offline';
     $('connectionBadge').textContent = 'Disconnected';
     showStatus('Error: ' + err.message);
@@ -101,34 +106,92 @@ $('viewport').addEventListener('click', () => execute('viewport',{mode:$('viewpo
 $('tabs').addEventListener('change', () => execute('tab_select',{index:Number($('tabs').value)}));
 $('url').addEventListener('keydown', e => { if(e.key === 'Enter') $('go').click(); });
 $('typing').addEventListener('keydown', e => { if(e.key === 'Enter') $('send').click(); });
-$('snapshot').addEventListener('click', refresh);
-function syncLive() {
-  if (wantLive && !document.hidden && (!privacyActive || manualOwned)) {
-    if (!liveConnected) {
-      liveConnected = true;
-      $('screen').src = `/api/live?fps=${Number($('liveFps').value)}`;
-    }
-  } else if (liveConnected) {
-    liveConnected = false;
-    $('screen').removeAttribute('src');
-  }
-  $('liveSwitch').textContent = wantLive ? 'Stop live' : 'Start live';
-  $('liveState').textContent = liveConnected ? 'Live JPEG stream' : 'Snapshot mode';
-  $('livePill').textContent = liveConnected ? 'LIVE' : 'PREVIEW';
-  $('livePill').classList.toggle('is-paused', !liveConnected);
+$('snapshot').addEventListener('click', () => {
+  if (previewAllowed && !document.hidden && !wantLive) requestSnapshot();
+  refresh();
+});
+function canPreview() {
+  return previewAllowed && !document.hidden && (!privacyActive || manualOwned);
 }
-$('liveSwitch').addEventListener('click', () => { wantLive = !wantLive; syncLive(); if (!wantLive) refresh(); });
-$('liveFps').addEventListener('change', () => {
-  if (liveConnected) { liveConnected = false; $('screen').removeAttribute('src'); }
+function stopPreview() {
+  clearTimeout(previewTimer);
+  liveConnected = false;
+  snapshotPending = false;
+  $('screen').removeAttribute('src');
+}
+function previewLabel(message, live = false) {
+  $('liveSwitch').textContent = wantLive ? 'Stop live' : 'Start live';
+  $('liveState').textContent = message;
+  $('livePill').textContent = live ? 'LIVE' : 'PREVIEW';
+  $('livePill').classList.toggle('is-paused', !live);
+}
+function requestSnapshot() {
+  if (!canPreview() || wantLive || snapshotPending) return;
+  snapshotPending = true;
+  // Same-origin image; never introduce a blob URL or weaken CSP.
+  $('screen').src = '/api/screenshot?format=jpeg&refresh=' + Date.now();
+  previewTimer = setTimeout(() => {
+    if (snapshotPending) {
+      stopPreview();
+      previewLabel('Preview timed out · retrying');
+    }
+  }, 18000);
+}
+function fallbackLive() {
+  if (!liveConnected) return;
+  stopPreview();
+  wantLive = false;
+  previewLabel('Live unavailable · JPEG preview');
+  requestSnapshot();
+}
+function syncLive() {
+  if (!canPreview()) {
+    stopPreview();
+    previewLabel('Preview paused');
+    return;
+  }
+  if (wantLive) {
+    if (liveConnected) return;
+    stopPreview();
+    liveConnected = true;
+    previewLabel('Connecting live…');
+    $('screen').src = `/api/live?fps=${Number($('liveFps').value)}`;
+    previewTimer = setTimeout(() => {
+      if (!liveConnected || !canPreview()) return;
+      if ($('screen').naturalWidth > 0) previewLabel('Live JPEG stream', true);
+      else fallbackLive();
+    }, 8000);
+  } else {
+    if (liveConnected) stopPreview();
+    requestSnapshot();
+  }
+}
+$('liveSwitch').addEventListener('click', () => {
+  wantLive = !wantLive;
+  stopPreview();
   syncLive();
 });
+$('liveFps').addEventListener('change', () => {
+  if (wantLive) { stopPreview(); syncLive(); }
+});
+$('screen').addEventListener('load', () => {
+  if (!canPreview()) { stopPreview(); return; }
+  if (liveConnected) {
+    clearTimeout(previewTimer);
+    previewLabel('Live JPEG stream', true);
+  } else if (snapshotPending) {
+    clearTimeout(previewTimer);
+    snapshotPending = false;
+    previewLabel('JPEG snapshot preview');
+  }
+});
 $('screen').addEventListener('error', () => {
-  if (!liveConnected) return;
-  liveConnected = false;
-  wantLive = false;
-  syncLive();
-  showStatus('Live stream unavailable; switched to snapshots');
-  refresh();
+  if (liveConnected) { fallbackLive(); return; }
+  if (snapshotPending) {
+    clearTimeout(previewTimer);
+    snapshotPending = false;
+    previewLabel('Preview unavailable · retrying');
+  }
 });
 
 function fileRow(file) {
@@ -254,6 +317,10 @@ async function manualAction(action) {
 }
 function finishManualUI() {
   manualOwned = false;
+  if (privacyActive) {
+    previewAllowed = false;
+    stopPreview();
+  }
   clearInterval(manualTimer);
   gesture = null;
   delete document.documentElement.dataset.manual;
@@ -278,6 +345,7 @@ async function takeControl(secure) {
     $('secureStart').hidden = secureActive;
     $('typing').type = secureActive ? 'password' : 'text';
     clearInterval(manualTimer);
+    previewAllowed = true;
     syncLive();
     document.documentElement.dataset.manual = 'active';
     $('manualToolbar').hidden = false;
@@ -338,12 +406,17 @@ $('filesPanel').addEventListener('toggle', () => { if ($('filesPanel').open) lis
 // Keep expanded transfers fresh without hammering the server when the phone is hidden.
 setInterval(() => { if (!document.hidden && $('filesPanel').open) listFiles(); }, 15000);
 // Only refresh when the phone is looking at the browser. No permanent rapid screenshot stream.
-document.addEventListener('visibilitychange', () => { syncLive(); if(!document.hidden) refresh(); });
+document.addEventListener('visibilitychange', () => {
+  previewAllowed = false;
+  stopPreview();
+  if(!document.hidden) refresh();
+});
 window.addEventListener('pagehide', () => {
   // Disconnect or lease expiry must never resume AI; explicit release is required.
-  liveConnected=false; $('screen').removeAttribute('src');
+  previewAllowed = false;
+  stopPreview();
 });
 pollTimer = setInterval(refresh, 7000);
-syncLive();
+previewLabel('Waiting for browser status');
 refresh();
 listFiles();

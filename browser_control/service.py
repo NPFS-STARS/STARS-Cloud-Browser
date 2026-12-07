@@ -371,9 +371,14 @@ async def live_view(request: Request, fps: int = 2):
     """Actual continuous multipart JPEG stream; only one active viewer."""
     if fps not in (1, 2, 3, 4, 5):
         raise HTTPException(400, "Live FPS must be between 1 and 5")
-    if stream_gate.locked():
-        raise HTTPException(409, "Another viewer is already streaming")
-    await stream_gate.acquire()
+    # Reject a locked viewer before returning a successful stream response.
+    # Authorization is checked again for every frame, including lease expiry.
+    async with manual.lock:
+        require_ui(request)
+        check_private_viewer(request)
+        if stream_gate.locked():
+            raise HTTPException(409, "Another viewer is already streaming")
+        await stream_gate.acquire()
 
     async def frames():
         try:
