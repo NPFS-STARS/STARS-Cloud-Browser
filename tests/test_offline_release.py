@@ -348,3 +348,59 @@ def test_legacy_render_and_graphical_boundary_are_exact(monkeypatch,tmp_path):
     q=copy.deepcopy(p);q["baseline"]="absent";q["direction"]="fresh-install"
     with pytest.raises(g.Stop,match="Invalid legacy"):
         o.validate(q)
+
+
+def test_created_apparmor_is_expected_not_running_enforcement(monkeypatch,tmp_path):
+    p,plan,current,calls,fault,extras,put=fixture(monkeypatch,tmp_path,"stopped")
+    c=copy.deepcopy(current["c"])
+    expected=o.boundary_hash(c)
+    c["State"].update(Status="created",StartedAt="0001-01-01T00:00:00Z")
+    c["RestartCount"]=0;c["AppArmorProfile"]=""
+    original=g.run
+    monkeypatch.setattr(g,"run",lambda *a,**k: '["name=apparmor"]' if a[:2]==("docker","info") else original(*a,**k))
+    with pytest.raises(g.Stop,match="AppArmor"):
+        o.containment(c)
+    o.containment(c,allow_pending=True)
+    assert o.staged_boundary_hash(c)==expected
+    c["State"].update(Status="running",Running=True)
+    with pytest.raises(g.Stop,match="AppArmor"):
+        o.containment(c,allow_pending=True)
+    c["State"].update(Status="created",Running=False)
+    c["AppArmorProfile"]="unconfined"
+    with pytest.raises(g.Stop,match="AppArmor"):
+        o.containment(c,allow_pending=True)
+    c["AppArmorProfile"]=""
+    monkeypatch.setattr(g,"run",lambda *a,**k: '[]')
+    with pytest.raises(g.Stop,match="AppArmor"):
+        o.containment(c,allow_pending=True)
+
+
+def test_recover_exact_never_started_failed_stage(monkeypatch,tmp_path):
+    p,plan,current,calls,fault,extras,put=fixture(monkeypatch,tmp_path,"stopped")
+    o.stage(plan)
+    c=current["c"]; c["State"].update(Status="created",StartedAt="0001-01-01T00:00:00Z")
+    c["RestartCount"]=0;c["AppArmorProfile"]=""
+    original=g.run
+    monkeypatch.setattr(g,"run",lambda *a,**k: '["name=apparmor"]' if a[:2]==("docker","info") else original(*a,**k))
+    record=json.loads(g.pending_path().read_text())
+    record.pop("candidate_id");record.pop("staged_boundary_sha256")
+    record["phase"]="failure-stopped";put(g.pending_path(),json.dumps(record))
+    recovery={"schema":1,"approved":True,"direction":"recover-never-started-stage",
+              "expires_at":p["expires_at"],"plan_identity":o.core_hash(p),
+              "journal_sha256":g.digest(g.pending_path()),"candidate_id":c["Id"],
+              "evidence_ref":"synthetic reviewed recovery"}
+    rp=put(plan.with_name("recover.json"),json.dumps(recovery))
+    before=len(calls)
+    c["Config"]["Env"].append("BAD=1")
+    with pytest.raises(g.Stop,match="original approved boundary"):
+        o.recover_stage(plan,rp)
+    c["Config"]["Env"].pop()
+    o.recover_stage(plan,rp)
+    recovered=json.loads(g.pending_path().read_text())
+    assert recovered["recovered_from_phase"]=="failure-stopped"
+    assert recovered["prior_journal_sha256"]==recovery["journal_sha256"]
+    assert recovered["phase"]=="offline-staged-awaiting-activation"
+    assert not any(a[:2]==("docker","start") or a[:3]==("docker","compose","create") for a in calls[before:])
+    assert not current["c"]["State"]["Running"]
+    with pytest.raises(g.Stop):
+        o.recover_stage(plan,rp)

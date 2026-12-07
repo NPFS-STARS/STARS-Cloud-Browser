@@ -43,6 +43,30 @@ def passkey_fingerprint(v):
 def fingerprint(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":")).encode()).hexdigest()
 
+def never_started(c):
+    state=c["State"]
+    return (state.get("Status")=="created" and state.get("Running") is False
+            and state.get("StartedAt")=="0001-01-01T00:00:00Z"
+            and c.get("RestartCount")==0)
+
+
+def pending_default_apparmor(c):
+    """Docker may not populate AppArmorProfile until its first start."""
+    if not (never_started(c) and c.get("AppArmorProfile")=="" and
+            not any(x.startswith("apparmor") for x in c["HostConfig"].get("SecurityOpt",[]))):
+        return False
+    options=json.loads(g.run("docker","info","--format","{{json .SecurityOptions}}"))
+    return isinstance(options,list) and "name=apparmor" in options
+
+
+def staged_boundary_hash(c):
+    data=copy.deepcopy(c)
+    if pending_default_apparmor(data):
+        # Expected boundary, not a claim of running enforcement.
+        data["AppArmorProfile"]="docker-default"
+    return boundary_hash(data)
+
+
 def boundary_hash(c, pid=None):
     data=copy.deepcopy(c)
     if pid is not None:data["HostConfig"]["PidsLimit"]=pid
@@ -221,10 +245,13 @@ def compose_check(tag):
     g.need(g.run("docker","compose","config","--services").splitlines()==["browser"],"Unexpected Compose services")
     g.need(g.run("docker","compose","config","--images").splitlines()==[tag],"Unexpected resolved image")
 
-def containment(c):
+def containment(c, allow_pending=False):
     g.verify_baseline(c)
     h=c["HostConfig"]
-    g.need(h.get("Init") is True and bool(c.get("AppArmorProfile")) and c["AppArmorProfile"]!="unconfined",
+    actual=c.get("AppArmorProfile")
+    g.need(h.get("Init") is True and
+           ((bool(actual) and actual!="unconfined") or
+            (allow_pending and pending_default_apparmor(c))),
            "Missing init or AppArmor confinement")
     g.need(h.get("PidMode")!="host" and h.get("UsernsMode")!="host" and h.get("CgroupnsMode")!="host",
            "Host namespace not permitted")
@@ -296,7 +323,7 @@ def staged_candidate(p, expected_id=None):
     c=g.container()
     g.need(c["Image"]==p["new_image"] and c["Config"]["Image"]==p["new_tag"]
            and (expected_id is None or c["Id"]==expected_id),"Staged candidate changed")
-    containment(c);verify_resources(c,p)
+    containment(c,allow_pending=True);verify_resources(c,p)
     h=c["HostConfig"]
     g.need(h["PidsLimit"]==256,"Wrong candidate PID limit")
     if p["baseline"]=="absent":
@@ -332,7 +359,8 @@ def stage(path):
         expected=expected_boundary(old,p) if old is not None else None
         record=g.begin_journal(p)
         try:
-            record=g.advance_journal(dict(record,offline=True,baseline=p["baseline"],plan_identity=core_hash(p)),
+            record=g.advance_journal(dict(record,offline=True,baseline=p["baseline"],plan_identity=core_hash(p),
+                                          expected_boundary_sha256=expected),
                                      "offline-maintenance-intent")
             if old is not None:
                 g.need(stopped(g.container()),"Old container restarted")
@@ -347,17 +375,81 @@ def stage(path):
             g.run(*args,"browser",timeout=90)
             c=staged_candidate(p)
             g.need(stopped(c),"Candidate is not stopped")
-            g.need(expected is None or boundary_hash(c)==expected,"Non-PID boundary changed during stopped upgrade (outside approved rendering changes)")
+            g.need(expected is None or staged_boundary_hash(c)==expected,"Non-PID boundary changed during stopped upgrade (outside approved rendering changes)")
             g.run("python3","security/firewall.py","--apply")
             g.run("python3","security/firewall.py","--check")
             c=staged_candidate(p,c["Id"]);g.need(stopped(c),"Candidate restarted before approval")
-            g.need(expected is None or boundary_hash(c)==expected,"Staged boundary changed")
-            record=g.advance_journal(dict(record,candidate_id=c["Id"],staged_boundary_sha256=boundary_hash(c)),
+            g.need(expected is None or staged_boundary_hash(c)==expected,"Staged boundary changed")
+            record=g.advance_journal(dict(record,candidate_id=c["Id"],staged_boundary_sha256=staged_boundary_hash(c)),
                                      "offline-staged-awaiting-activation")
             print("STAGED STOPPED; independent activation review required.")
             print("Protected staged boundary SHA-256: "+record["staged_boundary_sha256"])
         except BaseException:
             failure(p,record);raise
+
+def verify_failed_create(p,recovery):
+    """Reconcile only a never-started, exact candidate; no generic journal reset."""
+    g.need(p["baseline"]=="stopped","Recovery requires stopped upgrade baseline")
+    g.need(recovery.get("schema")==1 and recovery.get("approved") is True
+           and recovery.get("direction")=="recover-never-started-stage",
+           "No specific recovery approval")
+    expires=dt.datetime.fromisoformat(recovery["expires_at"])
+    now=dt.datetime.now(dt.timezone.utc)
+    g.need(expires.tzinfo is not None and now<expires<=now+dt.timedelta(hours=24),
+           "Recovery approval expired or too broad")
+    g.need(recovery.get("plan_identity")==core_hash(p),"Recovery plan identity mismatch")
+    g.need(isinstance(recovery.get("evidence_ref"),str) and 1<=len(recovery["evidence_ref"])<=512,
+           "Missing recovery evidence")
+    file=g.pending_path();g.protected(file)
+    g.need(file.stat().st_size<=16384 and g.digest(file)==recovery.get("journal_sha256"),
+           "Recovery journal changed")
+    record=json.loads(file.read_text(),object_pairs_hook=g.unique_keys)
+    g.need(record.get("schema")==1 and record.get("offline") is True
+           and record.get("phase")=="failure-stopped" and record.get("baseline")=="stopped"
+           and record.get("plan_identity")==core_hash(p)
+           and all(record.get(k)==p[k] for k in ("old_image","new_image","checkpoint_id","checkpoint_sha256"))
+           and not record.get("candidate_id") and not record.get("staged_boundary_sha256"),
+           "Not a matching failed pre-stage transaction")
+    checkpoint(p)
+    c=staged_candidate(p,recovery.get("candidate_id"))
+    g.need(recovery.get("candidate_id")==c["Id"] and pending_default_apparmor(c),
+           "Candidate is not the never-started default-AppArmor case")
+    g.need(g.image(p["old_tag"])["Id"]==p["old_image"],"Rollback image mismatch")
+    original=copy.deepcopy(c)
+    original["AppArmorProfile"]="docker-default"
+    original["HostConfig"]["PidsLimit"]=p["old_pid_limit"]
+    if p.get("graphical_shared",False):
+        additions={"STARS_BROWSER_RENDER_MODE=graphical","STARS_BROWSER_PROFILE_ROLE=shared"}
+        env=original["Config"].get("Env",[])
+        g.need(additions<=set(env) and all(env.count(x)==1 for x in additions),
+               "Unexpected rendering migration values")
+        original["Config"]["Env"]=[x for x in env if x not in additions]
+    g.need(boundary_hash(original)==p["old_boundary_sha256"],
+           "Reverse-normalized candidate does not match original approved boundary")
+    expected=expected_boundary(original,p)
+    g.need(staged_boundary_hash(c)==expected and record.get("expected_boundary_sha256",expected)==expected,
+           "Recovered target boundary mismatch")
+    g.exclusive_profile(c);compose_check(p["new_tag"])
+    g.run("python3","security/firewall.py","--check")
+    return record,c,expected
+
+
+def recover_stage(path,recovery_path):
+    with lock():
+        p=load(path,"stage");recovery=g.read_record(recovery_path)
+        record,c,expected=verify_failed_create(p,recovery)
+        g.need(input("Type approved candidate image ID to reconcile STOPPED: ").strip()==p["new_image"],
+               "Cancelled")
+        g.need(load(path,"stage")==p and g.read_record(recovery_path)==recovery,"Recovery approval changed")
+        record,c,expected=verify_failed_create(p,recovery)
+        g.advance_journal(dict(record,candidate_id=c["Id"],staged_boundary_sha256=expected,
+                               recovered_from_phase=record["phase"],
+                               prior_journal_sha256=recovery["journal_sha256"],
+                               recovery_evidence_ref=recovery["evidence_ref"]),
+                          "offline-staged-awaiting-activation")
+        print("RECOVERED STAGED STOPPED; independent activation review required.")
+        print("Protected staged boundary SHA-256: "+expected)
+
 
 def staged_record(p):
     file=g.pending_path();g.protected(file)
@@ -373,7 +465,7 @@ def staged_record(p):
 def activation_preflight(p):
     record=staged_record(p);checkpoint(p)
     c=staged_candidate(p,record["candidate_id"])
-    g.need(stopped(c) and boundary_hash(c)==p["target_boundary_sha256"],"Staged boundary or stopped state changed")
+    g.need(stopped(c) and staged_boundary_hash(c)==p["target_boundary_sha256"],"Staged boundary or stopped state changed")
     g.exclusive_profile(c)
     compose_check(p["new_tag"])
     g.run("python3","security/firewall.py","--check")
@@ -396,7 +488,12 @@ def activate(path):
                 time.sleep(2)
             else:raise g.Stop("Candidate health timeout")
             n=staged_candidate(p,c["Id"])
+            containment(n)
             g.need(n["State"]["Running"] and boundary_hash(n)==p["target_boundary_sha256"],"Running boundary mismatch")
+            if pending_default_apparmor(c):
+                g.need(n.get("AppArmorProfile")=="docker-default","Default AppArmor not enforced after start")
+                label=g.run("docker","exec",n["Id"],"cat","/proc/self/attr/current").strip()
+                g.need(label=="docker-default (enforce)","Runtime AppArmor enforcement not verified")
             g.run("python3","security/firewall.py","--check")
             g.advance_journal(record,"local-checks-passed-external-acceptance-pending")
             print("LOCAL ACCEPTANCE ONLY; complete independent phone/MCP/TLS checks.")
@@ -450,10 +547,11 @@ def prepare_draft(path,baseline,tag,expected,checkpoint_id,legacy_passkey=False,
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode",choices=("draft","test","accept","stage","activate"))
+    parser.add_argument("mode",choices=("draft","test","accept","stage","recover-stage","activate"))
     parser.add_argument("--plan",type=Path,required=True)
     parser.add_argument("--baseline",choices=("stopped","absent"))
     parser.add_argument("--tag");parser.add_argument("--image-id");parser.add_argument("--checkpoint-id")
+    parser.add_argument("--recovery-plan",type=Path)
     parser.add_argument("--legacy-passkey-volume",action="store_true")
     parser.add_argument("--graphical-shared",action="store_true")
     a=parser.parse_args()
@@ -463,6 +561,9 @@ def main():
         g.need(os.geteuid()==0,"Run through authorized root administration")
         if a.mode=="draft":prepare_draft(a.plan,a.baseline,a.tag,a.image_id,a.checkpoint_id,a.legacy_passkey_volume,a.graphical_shared)
         elif a.mode=="stage":stage(a.plan)
+        elif a.mode=="recover-stage":
+            g.need(a.recovery_plan is not None,"Specific recovery plan required")
+            recover_stage(a.plan,a.recovery_plan)
         elif a.mode=="activate":activate(a.plan)
         else:
             p=load(a.plan,"draft");preflight(p)
