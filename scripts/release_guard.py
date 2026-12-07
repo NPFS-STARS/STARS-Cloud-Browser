@@ -98,6 +98,21 @@ def read_plan(path):
     validate_plan(plan)
     return plan
 
+def backup_verification_deferred(p):
+    """Separate owner-accepted backup risk from all release/security gates."""
+    mode = p.get("backup_verification", "required")
+    need(mode in ("required", "owner_deferred"), "Invalid backup verification policy")
+    if mode == "owner_deferred":
+        reason = p.get("backup_risk_reason")
+        need(p.get("backup_risk_accepted") is True and isinstance(reason, str)
+             and 1 <= len(reason.strip()) <= 512,
+             "Explicit backup risk acceptance required")
+        return True
+    need(p.get("backup_risk_accepted", False) is False,
+         "Inconsistent backup risk acceptance")
+    return False
+
+
 def validate_plan(p):
     need(isinstance(p, dict), "Invalid approval plan")
     for field in ("old_tag", "new_tag"):
@@ -110,6 +125,7 @@ def validate_plan(p):
     need(isinstance(gates, dict) and all(gates.get(k) == "passed" for k in REQUIRED),
          "Independent release acceptance incomplete")
     need(p.get("approved") is True and p.get("direction") == "upgrade", "No upgrade approval")
+    backup_verification_deferred(p)
     now = dt.datetime.now(dt.timezone.utc)
     try:
         expires = dt.datetime.fromisoformat(p["expires_at"])
@@ -244,8 +260,13 @@ def doctor():
     return True
 
 def smoke(tag, expected):
-    """Basic offline image diagnostics only; never exercises or approves auth."""
+    """Healthy-baseline smoke; unchanged existing entry point."""
     preflight(tag, expected)
+    return smoke_isolated(tag, expected)
+
+
+def smoke_isolated(tag, expected):
+    """Disposable probe, called only after explicit baseline preflight."""
     seccomp = ROOT/"security/seccomp_profile.json"
     protected(seccomp, private=False)
     guard=ROOT/"security/startup_guard.py"
@@ -640,8 +661,13 @@ asyncio.run(asyncio.wait_for(main(),timeout=240))
 '''
 
 def runtime_acceptance(tag, expected):
-    """Exact artifact integration probes, not independent release approval."""
+    """Healthy-baseline acceptance; unchanged existing entry point."""
     preflight(tag,expected)
+    return runtime_acceptance_isolated(tag, expected)
+
+
+def runtime_acceptance_isolated(tag, expected):
+    """Disposable integration probes, not independent release approval."""
     seccomp=ROOT/"security/seccomp_profile.json"
     guard=ROOT/"security/startup_guard.py"
     protected(seccomp,private=False)
@@ -739,7 +765,7 @@ def upgrade(version, expected):
     path=APPROVALS/(version+".json")
     if not os.path.lexists(path):
         prepare_draft(version,tag,expected)
-        print("BLOCKED: independent evidence, complete recovery checkpoint and protected approval plan required.")
+        print("BLOCKED: independent release evidence, matching configuration checkpoint and protected approval plan required.")
         print("No production change made. Required plan: "+str(path))
         return False
     p=read_record(path)
@@ -770,7 +796,9 @@ def status(path):
         print("NOT READY: "+str(exc))
         print("Next: resolve outstanding evidence and obtain administrator approval; do not change gate results without verification.")
         return False
-    print("Plan fields complete; live preflight, checkpoint verification and confirmation still required.")
+    if backup_verification_deferred(p):
+        print("Backup verification: owner-deferred; no verified data-restore claim.")
+    print("Plan fields complete; live preflight, pinned configuration checkpoint and confirmation still required.")
     return True
 
 def config_checkpoint(tag, expected, change_id):
@@ -828,6 +856,18 @@ def render(p, compose, guard):
     new_guard=replace_once(new_guard, "'"+p["old_tag"]+"'", "'"+p["new_tag"]+"'")
     return new_compose,new_guard
 
+def verify_checkpoint_entries(folder, entries, expected):
+    """Check pinned configuration files; never infer a verified data restore."""
+    need(isinstance(entries, dict) and all(entries.get(k) == v for k, v in expected.items()),
+         "Recovery configuration does not match approval")
+    for name, value in expected.items():
+        need(SHA.fullmatch(value), "Invalid checkpoint configuration hash")
+        path = folder/name
+        protected(path)
+        need(path.stat().st_size > 0 and digest(path) == value,
+             "Recovery configuration file empty or changed")
+
+
 def checkpoint(p):
     folder=ROOT/"backups"/p["checkpoint_id"]
     protected(ROOT/"backups", True)
@@ -837,6 +877,16 @@ def checkpoint(p):
     need(digest(manifest)==p["checkpoint_sha256"],"Recovery checkpoint manifest mismatch")
     data=json.loads(manifest.read_text(),object_pairs_hook=unique_keys)
     need(data.get("image")==p["old_image"],"Wrong recovery image")
+    if backup_verification_deferred(p):
+        need(data.get("kind") in ("complete-recovery", "configuration-only"),
+             "Missing matching configuration checkpoint")
+        verify_checkpoint_entries(folder, data.get("files", {}), {
+            "compose.yaml": p["compose_sha256"],
+            "startup_guard.py": p["guard_sha256"],
+            "seccomp_profile.json": p["seccomp_sha256"],
+        })
+        print("NOTICE: independent data-backup verification owner-deferred; restore not verified.")
+        return folder
     need(data.get("kind")=="complete-recovery","Checkpoint is not marked complete recovery")
     entries=data.get("files",{})
     need(isinstance(entries,dict) and {"compose.yaml","startup_guard.py","auth-backup","profile-backup","source-backup"}<=set(entries),"Recovery checkpoint incomplete")
@@ -886,6 +936,8 @@ def begin_journal(p):
             "old_image":p["old_image"],"new_image":p["new_image"],
             "checkpoint_id":p["checkpoint_id"],
             "checkpoint_sha256":p["checkpoint_sha256"],
+            "backup_verification":p.get("backup_verification","required"),
+            "backup_risk_accepted":p.get("backup_risk_accepted",False),
             "started_at":dt.datetime.now(dt.timezone.utc).isoformat()}
     file=pending_path()
     fd=os.open(file,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)

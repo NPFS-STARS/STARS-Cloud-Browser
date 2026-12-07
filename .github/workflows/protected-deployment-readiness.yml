@@ -1,0 +1,38 @@
+name: Protected deployment readiness (simulation only)
+on:
+  pull_request:
+    paths:
+      - 'scripts/offline_release.py'
+      - 'scripts/release_guard.py'
+      - 'tests/test_offline_release.py'
+      - '.github/test_deployment_readiness.py'
+      - '.github/workflows/protected-deployment-readiness.yml'
+      - '.github/debian_security_monitor.py'
+      - '.github/test_debian_security_monitor.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  simulation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pytest
+      - name: Simulate protected migration, cutover failure, and journal recovery
+        run: |
+          mkdir -p evidence
+          python -m pytest -q tests/test_release_guard.py tests/test_offline_release.py .github/test_deployment_readiness.py .github/test_debian_security_monitor.py --junitxml=evidence/results.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: protected-deployment-simulation
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
