@@ -77,3 +77,29 @@ render/profile environment values. The boundary comparison models exactly
 those additions and the 256-task ceiling, while continuing to reject any other
 runtime change. Both choices are included in the protected plan identity. No
 approval or recovery evidence is inferred by drafting.
+
+
+## Docker AppArmor creation lifecycle and narrow failed-stage reconciliation
+
+On AppArmor-enabled Docker hosts, a never-started container can report an empty
+`AppArmorProfile` even though Docker will apply its default enforced profile
+when started. The observed VPS probe confirmed blank at create, then
+`docker-default (enforce)` inside the isolated runtime. Staging may model the
+expected default profile only when the candidate is demonstrably never
+started, Docker reports AppArmor support, and no explicit AppArmor override
+exists. Running activation still requires the actual profile and enforcement
+readback. This does not permit unconfined execution.
+
+If a previously approved stopped upgrade failed at this creation-time check,
+`recover-stage --plan STAGE_PLAN --recovery-plan RECOVERY_PLAN` may reconcile
+only the exact never-started candidate. The separate root-protected recovery
+record must contain schema 1, approved=true, direction
+`recover-never-started-stage`, the original plan identity, exact failed journal
+SHA-256, exact candidate ID, reviewed evidence reference and a short expiry.
+The helper rechecks the original checkpoint, image, firewall, exclusive volumes,
+configuration pins, and reconstructs the original approved boundary by
+reversing only the approved PID/render changes and expected default profile.
+It records the prior failed phase and journal hash, never clears the journal,
+never starts a container, and never changes data. A separately approved
+activation plan is still required. Any drift or evidence of a previous start
+refuses this recovery path.
