@@ -37,11 +37,13 @@ def build(audit):
     if not re.fullmatch(r'sha256:[0-9a-f]{64}', image_id):
         raise ValueError('Missing exact image identity')
     sources = set()
+    binaries_by_source = {}
     for line in (audit / 'debian-source-map.tsv').read_text().splitlines():
         binary, version, source, source_version = line.split('\t')
         if not all((binary, version, source, source_version)):
             raise ValueError('Incomplete package identity')
         sources.add((source, source_version))
+        binaries_by_source.setdefault((source, source_version), []).append({'binary': binary, 'version': version})
     if len(sources) != summary['source_version_pairs'] or len(findings) != summary['unresolved_or_unclassified_pairs']:
         raise ValueError('Audit summary does not reconcile')
     records = []
@@ -51,7 +53,8 @@ def build(audit):
         if key in keys or (row['source'], row['installed']) not in sources:
             raise ValueError('Duplicate or unrecognized package record')
         keys.add(key)
-        records.append({'id': fingerprint({'image_id': image_id, 'kind': kind, 'record': row}), 'kind': kind, 'suite': group, 'record': row, 'review_status': 'pending'})
+        installed_binaries = sorted(binaries_by_source[(row['source'], row['installed'])], key=lambda b: (b['binary'], b['version']))
+        records.append({'id': fingerprint({'image_id': image_id, 'kind': kind, 'record': row, 'installed_binaries': installed_binaries}), 'kind': kind, 'suite': group, 'record': row, 'installed_binaries': installed_binaries, 'applicability': 'not_assessed', 'mitigation_status': 'not_assessed', 'review_status': 'pending'})
     for row in findings:
         add(row, 'advisory', suite(row))
     for source, version in summary['source_pairs_without_tracker_record']:
@@ -63,7 +66,7 @@ def build(audit):
     tracker_digest = (audit / 'debian-tracker.sha256').read_text().split()[0]
     if not re.fullmatch(r'[0-9a-f]{64}', tracker_digest):
         raise ValueError('Invalid tracker digest')
-    return {'schema': 1, 'image_id': image_id, 'checked_at': summary['checked_at'],
+    return {'schema': 2, 'image_id': image_id, 'checked_at': summary['checked_at'],
             'tracker_sha256': tracker_digest,
             'source_version_pairs': len(sources), 'release_record_coverage_measured': missing_release is not None,
             'suite_counts': dict(sorted(Counter(r['suite'] for r in records).items())), 'records': records}
@@ -84,7 +87,7 @@ def evaluate(queue, reviews, now):
     for record in queue['records']:
         decision = indexed.get(record['id'], {})
         allowed = ('coverage_verified',) if record['suite'] == 'D' else ('not_affected', 'accepted_residual_risk')
-        required = ('reviewer', 'rationale', 'evidence', 'expires_at')
+        required = ('reviewer', 'rationale', 'evidence', 'expires_at', 'applicability_evidence', 'mitigation_evidence')
         valid = decision.get('decision') in allowed and all(isinstance(decision.get(k), str) and decision[k].strip() for k in required)
         if valid:
             try:
@@ -96,6 +99,10 @@ def evaluate(queue, reviews, now):
             pending.append(record['id'])
         else:
             record['review_status'] = 'documented_review'
+            record['applicability'] = decision['decision']
+            record['mitigation_status'] = 'documented_not_independently_verified'
+            record['applicability_evidence'] = decision['applicability_evidence']
+            record['mitigation_evidence'] = decision['mitigation_evidence']
     # Documentation is not proof of approval; this is one gate, not a release authorization.
     blockers = []
     checked = datetime.fromisoformat(queue['checked_at'])
