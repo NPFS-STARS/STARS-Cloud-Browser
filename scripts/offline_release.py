@@ -146,7 +146,7 @@ def candidate(p):
            "Candidate image identity or metadata mismatch")
     g.need((cfg.get("Labels") or {}).get("org.opencontainers.image.revision")==p["revision"],"Candidate revision mismatch")
 
-def render(p):
+def target_texts(p):
     compose=(g.ROOT/"compose.yaml").read_text()
     guard=(g.ROOT/"security/startup_guard.py").read_text()
     if p["baseline"]=="stopped":
@@ -154,6 +154,10 @@ def render(p):
         pattern=r"(?m)^([ \t]*pids_limit:[ \t]*)"+str(p["old_pid_limit"])+r"([ \t]*)$"
         compose,count=re.subn(pattern,lambda m:m[1]+"256"+m[2],compose)
         g.need(count==1,"PID migration not unique")
+    return compose,guard
+
+def render(p):
+    compose,guard=target_texts(p)
     g.need(hashlib.sha256(compose.encode()).hexdigest()==p["target_compose_sha256"]
            and hashlib.sha256(guard.encode()).hexdigest()==p["target_guard_sha256"],"Unapproved target configuration")
     g.need(re.findall(r"(?m)^\s*image:\s*(\S+)\s*$",compose)==[p["new_tag"]],"Wrong Compose image pin")
@@ -213,7 +217,6 @@ def preflight(p):
     g.need(c["HostConfig"]["PidsLimit"]==p["old_pid_limit"] and boundary_hash(c)==p["old_boundary_sha256"],
            "Stopped baseline boundary changed")
     compose_check(p["old_tag"])
-    g.run("python3","security/firewall.py","--check")
     return c
 
 @contextmanager
@@ -288,7 +291,7 @@ def stage(path):
             c=staged_candidate(p)
             g.need(stopped(c),"Candidate is not stopped")
             g.need(expected is None or boundary_hash(c)==expected,"Non-PID boundary changed during stopped upgrade")
-            if p["baseline"]=="absent":g.run("python3","security/firewall.py","--apply")
+            g.run("python3","security/firewall.py","--apply")
             g.run("python3","security/firewall.py","--check")
             c=staged_candidate(p,c["Id"]);g.need(stopped(c),"Candidate restarted before approval")
             g.need(expected is None or boundary_hash(c)==expected,"Staged boundary changed")
@@ -343,15 +346,59 @@ def activate(path):
         except BaseException:
             failure(p,record);raise
 
+def prepare_draft(path,baseline,tag,expected,checkpoint_id):
+    """Collect exact pins in an exclusive, unapproved root-only plan."""
+    g.protected(g.ROOT,True,private=False);g.protected(g.ROOT/"security",True,private=False)
+    g.protected(g.APPROVALS,True)
+    g.need(path.parent==g.APPROVALS and path.suffix==".json","Draft must be in protected approval directory")
+    g.need(not os.path.lexists(path) and not os.path.lexists(g.pending_path()),"Existing draft or pending journal")
+    g.need(baseline in ("stopped","absent") and g.TAG.fullmatch(tag or "") and g.DIGEST.fullmatch(expected or ""),
+           "Explicit baseline and exact candidate required")
+    g.need(isinstance(checkpoint_id,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}",checkpoint_id),"Invalid checkpoint")
+    img=g.image(tag)
+    g.need(img["Id"]==expected,"Candidate changed")
+    revision=(img["Config"].get("Labels") or {}).get("org.opencontainers.image.revision")
+    p=dict(schema=1,baseline=baseline,direction="offline-upgrade" if baseline=="stopped" else "fresh-install",
+           new_tag=tag,new_image=expected,revision=revision,approved=False,activation_approved=False,
+           target_boundary_sha256=None,gates={k:"not_run" for k in g.REQUIRED},
+           checkpoint_id=checkpoint_id,evidence_ref=None,expires_at=None,
+           old_tag=None,old_image=None,old_boundary_sha256=None,old_pid_limit=None)
+    for name,key in CONFIGS.items():
+        file=g.ROOT/name;g.protected(file,private=(name==".env"));p[key]=g.digest(file)
+    found=inventory()
+    if baseline=="stopped":
+        g.need(found==({g.NAME},VOLUME_NAMES,{g.NETWORK}),"Unexpected stopped resources")
+        c=g.container();g.need(stopped(c),"Existing browser is not stopped");containment(c)
+        p.update(old_tag=c["Config"]["Image"],old_image=c["Image"],old_boundary_sha256=boundary_hash(c),
+                 old_pid_limit=c["HostConfig"]["PidsLimit"])
+    else:g.need(found==(set(),set(),set()),"Fresh baseline has existing resources")
+    folder=g.ROOT/"backups"/checkpoint_id
+    g.protected(g.ROOT/"backups",True);g.protected(folder,True)
+    manifest=folder/"release-checkpoint.json";g.protected(manifest)
+    p["checkpoint_sha256"]=g.digest(manifest)
+    compose,guard=target_texts(p)
+    p.update(target_compose_sha256=hashlib.sha256(compose.encode()).hexdigest(),
+             target_guard_sha256=hashlib.sha256(guard.encode()).hexdigest())
+    validate(p);preflight(p)
+    fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,"w") as out:
+        json.dump(p,out,sort_keys=True,indent=2);out.write("\n");out.flush();os.fsync(out.fileno())
+    g.fsync_directory(g.APPROVALS)
+    print("Created unapproved offline draft; no gates promoted.")
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode",choices=("test","accept","stage","activate"))
-    parser.add_argument("--plan",type=Path,required=True);a=parser.parse_args()
+    parser.add_argument("mode",choices=("draft","test","accept","stage","activate"))
+    parser.add_argument("--plan",type=Path,required=True)
+    parser.add_argument("--baseline",choices=("stopped","absent"))
+    parser.add_argument("--tag");parser.add_argument("--image-id");parser.add_argument("--checkpoint-id")
+    a=parser.parse_args()
     def interrupted(signum,frame):raise g.Stop("Interrupted; inspect durable journal")
     signal.signal(signal.SIGTERM,interrupted);signal.signal(signal.SIGHUP,interrupted)
     try:
         g.need(os.geteuid()==0,"Run through authorized root administration")
-        if a.mode=="stage":stage(a.plan)
+        if a.mode=="draft":prepare_draft(a.plan,a.baseline,a.tag,a.image_id,a.checkpoint_id)
+        elif a.mode=="stage":stage(a.plan)
         elif a.mode=="activate":activate(a.plan)
         else:
             p=load(a.plan,"draft");preflight(p)
