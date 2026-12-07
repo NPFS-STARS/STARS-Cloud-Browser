@@ -1,0 +1,98 @@
+name: Chrome resource pressure investigation
+on:
+  pull_request:
+    paths:
+      - '.github/chrome_resource_probe.py'
+      - '.github/workflows/chrome-resource-investigation.yml'
+permissions:
+  contents: read
+concurrency:
+  group: chrome-diagnosis-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      REFERENCE: cf0dc8a79a60aab8ee0bca73a5c739a02e37fb37
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: cf0dc8a79a60aab8ee0bca73a5c739a02e37fb37
+          path: reference
+          persist-credentials: false
+      - name: Build one fixed Chrome image for all comparisons
+        run: |
+          set -eu
+          cd reference
+          test "$(git rev-parse HEAD)" = "$REFERENCE"
+          epoch="$(git show -s --format=%ct HEAD)"
+          docker buildx build --no-cache --label "org.opencontainers.image.revision=$REFERENCE" \
+            --build-arg STARS_INSTALL_CHROME=1 --build-arg "SOURCE_DATE_EPOCH=$epoch" \
+            --output "type=docker,dest=$RUNNER_TEMP/stars-chrome-diagnosis.tar,rewrite-timestamp=true" \
+            -t stars-chrome-diagnosis .
+          docker load -i "$RUNNER_TEMP/stars-chrome-diagnosis.tar"
+          rm "$RUNNER_TEMP/stars-chrome-diagnosis.tar"
+          docker image inspect --format '{{.Id}}' stars-chrome-diagnosis > "$RUNNER_TEMP/chrome-image-id"
+          docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL \
+            --security-opt no-new-privileges:true --entrypoint dpkg-query stars-chrome-diagnosis -W google-chrome-stable
+      - name: Compare original PID budget against diagnostic headroom
+        run: |
+          set -uo pipefail
+          mkdir -p evidence
+          monitor="$(cat .github/chrome_resource_probe.py)"
+          probe="$(cd reference && python3 -c 'from scripts.release_guard import RUNTIME_PROBE; print(RUNTIME_PROBE)')"
+          image="$(cat "$RUNNER_TEMP/chrome-image-id")"
+          printf 'revision=%s\nimage=%s\nqualification=diagnostic-only\n' "$REFERENCE" "$image" > evidence/identity.txt
+          printf 'limit,attempt,mode,exit_code\n' > evidence/results.csv
+          run_probe() {
+            local limit="$1" attempt="$2" mode="$3" rc name
+            name="stars-chrome-diagnostic-${limit}-${attempt}-${mode}"
+            docker run --rm --name "$name" --network none --read-only --init \
+              --user 10001:10001 --cap-drop ALL \
+              --security-opt no-new-privileges:true \
+              --security-opt seccomp=reference/security/seccomp_profile.json \
+              --memory 1200m --cpus 1.25 --pids-limit "$limit" --shm-size 256m \
+              --tmpfs /tmp:size=192m,mode=1777,nosuid,nodev \
+              --tmpfs /data/profile:size=128m,uid=10001,gid=10001,mode=0700,nosuid,nodev \
+              --tmpfs /data/passkeys:size=16m,uid=10001,gid=10001,mode=0700,nosuid,nodev \
+              --tmpfs /home/browser/.cache:size=64m,uid=10001,gid=10001,mode=0700,nosuid,nodev \
+              -e STARS_BROWSER_OFFLINE_SMOKE=1 \
+              -e STARS_BROWSER_RENDER_MODE=graphical \
+              -e STARS_BROWSER_PROFILE_ROLE=shared \
+              -e STARS_BROWSER_EXECUTABLE=/usr/bin/google-chrome-stable \
+              -e STARS_BROWSER_CHROMIUM_SANDBOX=1 \
+              -e STARS_BROWSER_UNATTENDED_AI=0 \
+              -e STARS_BROWSER_TRANSFER_DIR=/tmp/stars-browser-transfers \
+              -e STARS_BROWSER_UI_SECRET=disposable-ci-ui-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx \
+              -e STARS_BROWSER_MCP_TOKEN=disposable-ci-mcp-yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy \
+              -e STARS_BROWSER_ALLOWED_HOST=test.example.ts.net \
+              --entrypoint python "$image" -c "$monitor" "$mode" "$probe" \
+              2>&1 | tee "evidence/${limit}-${attempt}-${mode}.log"
+            rc=${PIPESTATUS[0]}
+            docker rm -f "$name" >/dev/null 2>&1 || true
+            printf '%s,%s,%s,%s\n' "$limit" "$attempt" "$mode" "$rc" >> evidence/results.csv
+            return "$rc"
+          }
+          for attempt in 1 2; do
+            for limit in 160 320; do
+              if run_probe "$limit" "$attempt" smoke; then
+                run_probe "$limit" "$attempt" runtime || true
+              else
+                printf '%s,%s,runtime,skipped\n' "$limit" "$attempt" >> evidence/results.csv
+              fi
+            done
+          done
+          cat evidence/results.csv
+          echo "Diagnostic results only; a passing comparison is not release authorization."
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chrome-resource-diagnostic-evidence
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
