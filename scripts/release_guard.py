@@ -244,8 +244,13 @@ def doctor():
     return True
 
 def smoke(tag, expected):
-    """Basic offline image diagnostics only; never exercises or approves auth."""
+    """Healthy-baseline smoke; unchanged existing entry point."""
     preflight(tag, expected)
+    return smoke_isolated(tag, expected)
+
+
+def smoke_isolated(tag, expected):
+    """Disposable probe, called only after explicit baseline preflight."""
     seccomp = ROOT/"security/seccomp_profile.json"
     protected(seccomp, private=False)
     guard=ROOT/"security/startup_guard.py"
@@ -640,8 +645,13 @@ asyncio.run(asyncio.wait_for(main(),timeout=240))
 '''
 
 def runtime_acceptance(tag, expected):
-    """Exact artifact integration probes, not independent release approval."""
+    """Healthy-baseline acceptance; unchanged existing entry point."""
     preflight(tag,expected)
+    return runtime_acceptance_isolated(tag, expected)
+
+
+def runtime_acceptance_isolated(tag, expected):
+    """Disposable integration probes, not independent release approval."""
     seccomp=ROOT/"security/seccomp_profile.json"
     guard=ROOT/"security/startup_guard.py"
     protected(seccomp,private=False)
