@@ -318,3 +318,23 @@ async def test_unattended_policy_does_not_authenticate_mcp_or_viewer(service_mod
         client.cookies.clear()
         assert (await client.get("/api/files",headers={"Authorization":"Bearer "+"m"*48})).status_code==401
         service_module.controller.require_mcp_write()
+
+
+@pytest.mark.asyncio
+async def test_download_timeout_cancels_and_removes_partial_copy(tmp_path, monkeypatch):
+    from browser_control import transfers
+    monkeypatch.setattr(transfers, "DOWNLOAD_TIMEOUT", 0.01)
+    store = TransferStore(tmp_path)
+    class Download:
+        suggested_filename = "slow.bin"
+        cancelled = False
+        async def save_as(self, path):
+            Path(path).write_bytes(b"partial")
+            await asyncio.Event().wait()
+        async def cancel(self):
+            self.cancelled = True
+    download = Download()
+    await store.add_download(download)
+    assert download.cancelled
+    assert (await store.list())[0]["state"] == "failed"
+    assert list(tmp_path.iterdir()) == []
