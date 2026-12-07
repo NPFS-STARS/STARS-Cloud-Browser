@@ -29,6 +29,16 @@ CONFIGS = {"compose.yaml":"compose_sha256","security/startup_guard.py":"guard_sh
            "security/seccomp_profile.json":"seccomp_sha256","security/firewall.py":"firewall_sha256",
            ".env":"env_sha256"}
 VOLUME_NAMES = {n for n,_ in g.VOLUMES}
+PASSKEY_VOLUME = PROJECT+"_browser-passkeys"
+PASSKEY_METADATA_KEYS = ("Name","Driver","Scope","CreatedAt","Mountpoint","Labels","Options")
+
+def passkey_fingerprint(v):
+    g.need(v.get("Name")==PASSKEY_VOLUME and v.get("Driver")=="local"
+           and v.get("Scope")=="local" and not v.get("Labels") and not v.get("Options")
+           and isinstance(v.get("CreatedAt"),str) and bool(v["CreatedAt"])
+           and isinstance(v.get("Mountpoint"),str) and v["Mountpoint"].startswith("/"),
+           "Unexpected legacy passkey volume metadata")
+    return fingerprint({k:v.get(k) for k in PASSKEY_METADATA_KEYS})
 
 def fingerprint(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":")).encode()).hexdigest()
@@ -40,6 +50,17 @@ def boundary_hash(c, pid=None):
     return fingerprint([g.boundary(data),data.get("AppArmorProfile"),h.get("Init"),
                         h.get("Runtime"),h.get("CgroupParent"),h.get("MaskedPaths"),
                         h.get("ReadonlyPaths"),data["Config"].get("Healthcheck")])
+
+def expected_boundary(c,p):
+    data=copy.deepcopy(c)
+    if p.get("graphical_shared",False):
+        additions={"STARS_BROWSER_RENDER_MODE":"graphical","STARS_BROWSER_PROFILE_ROLE":"shared"}
+        env=dict(item.split("=",1) for item in data["Config"].get("Env",[]))
+        g.need(not any(k in env for k in additions),"Unexpected existing render/profile configuration")
+        env.update(additions)
+        data["Config"]["Env"]=[k+"="+v for k,v in env.items()]
+    return boundary_hash(data,256)
+
 
 def core_hash(p):
     # Activation may add only its independently approved boundary/evidence and
@@ -58,6 +79,12 @@ def validate(p, phase="draft"):
         g.need(isinstance(p.get(field),str) and g.SHA.fullmatch(p[field]),"Invalid "+field)
     g.need(isinstance(p.get("checkpoint_id"),str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}",p["checkpoint_id"]),"Invalid checkpoint")
     g.backup_verification_deferred(p)
+    legacy=p.get("legacy_passkey_volume_sha256")
+    g.need(legacy is None or (p["baseline"]=="stopped" and isinstance(legacy,str)
+           and g.SHA.fullmatch(legacy)), "Invalid legacy passkey adoption")
+    graphical=p.get("graphical_shared",False)
+    g.need(type(graphical) is bool and (not graphical or p["baseline"]=="stopped"),
+           "Invalid graphical migration")
     if p["baseline"]=="stopped":
         for field,pattern in (("old_tag",g.TAG),("old_image",g.DIGEST),("old_boundary_sha256",g.SHA)):
             g.need(isinstance(p.get(field),str) and pattern.fullmatch(p[field]),"Invalid "+field)
@@ -166,6 +193,16 @@ def target_texts(p):
         pattern=r"(?m)^([ \t]*pids_limit:[ \t]*)"+str(p["old_pid_limit"])+r"([ \t]*)$"
         compose,count=re.subn(pattern,lambda m:m[1]+"256"+m[2],compose)
         g.need(count==1,"PID migration not unique")
+        if p.get("legacy_passkey_volume_sha256"):
+            compose,count=re.subn(r"(?m)^  browser-passkeys:[ \t]*$",
+                 "  browser-passkeys:\n    external: true\n    name: "+PASSKEY_VOLUME,compose)
+            g.need(count==1,"Legacy passkey declaration not unique")
+        if p.get("graphical_shared",False):
+            g.need(not re.search(r"(?m)^\s+STARS_BROWSER_(RENDER_MODE|PROFILE_ROLE):",compose),
+                   "Existing render/profile configuration requires separate review")
+            compose,count=re.subn(r"(?m)^(      STARS_BROWSER_PROFILE: /data/profile)[ \t]*$",
+                 r'\1'+'\n      STARS_BROWSER_RENDER_MODE: "graphical"\n      STARS_BROWSER_PROFILE_ROLE: "shared"',compose)
+            g.need(count==1,"Profile declaration not unique")
     return compose,guard
 
 def render(p):
@@ -196,7 +233,7 @@ def containment(c):
            "Installed seccomp differs from pinned policy")
     g.need(re.fullmatch(r"[0-9a-f]{64}",c["Id"]) is not None,"Invalid container identity")
 
-def verify_resources(c):
+def verify_resources(c,p):
     g.need(inventory()==({g.NAME},VOLUME_NAMES,{g.NETWORK}),"Unexpected project resources")
     net=g.inspect("network","inspect",g.NETWORK)
     g.need(net["Name"]==g.NETWORK and net["Driver"]=="bridge" and net.get("EnableIPv6") is False
@@ -206,10 +243,18 @@ def verify_resources(c):
     g.need(set((net.get("Containers") or {}))<={c["Id"]},"Foreign network attachment")
     for name in VOLUME_NAMES:
         v=g.inspect("volume","inspect",name)
-        g.need(v["Name"]==name and v["Driver"]=="local" and not v.get("Options")
-               and (v.get("Labels") or {}).get("com.docker.compose.project")==PROJECT,"Unexpected volume ownership")
+        legacy=p.get("legacy_passkey_volume_sha256") if name==PASSKEY_VOLUME else None
+        if legacy:
+            g.need(passkey_fingerprint(v)==legacy,"Legacy passkey volume identity changed")
+            g.need(any(m.get("Name")==name and m.get("Destination")=="/data/passkeys"
+                       and m.get("RW") is True for m in c["Mounts"]),"Missing legacy passkey mount")
+        else:
+            g.need(v["Name"]==name and v["Driver"]=="local" and not v.get("Options")
+                   and (v.get("Labels") or {}).get("com.docker.compose.project")==PROJECT,"Unexpected volume ownership")
         refs=set(g.run("docker","ps","-a","--filter","volume="+name,"--format","{{.Names}}").splitlines())
         g.need(refs<={g.NAME},"Foreign persistent-volume attachment")
+        if legacy:
+            g.need(refs=={g.NAME},"Legacy passkey volume is not exclusively attached to browser")
 
 def preflight(p):
     g.need(not os.path.lexists(g.pending_path()),"Pending cutover journal")
@@ -225,7 +270,7 @@ def preflight(p):
     g.need(stopped(c),"Existing browser is not stopped")
     g.need(c["Image"]==p["old_image"] and c["Config"]["Image"]==p["old_tag"]
            and g.image(p["old_tag"])["Id"]==p["old_image"],"Rollback image mismatch")
-    containment(c);verify_resources(c);g.exclusive_profile(c)
+    containment(c);verify_resources(c,p);g.exclusive_profile(c)
     g.need(c["HostConfig"]["PidsLimit"]==p["old_pid_limit"] and boundary_hash(c)==p["old_boundary_sha256"],
            "Stopped baseline boundary changed")
     compose_check(p["old_tag"])
@@ -251,7 +296,7 @@ def staged_candidate(p, expected_id=None):
     c=g.container()
     g.need(c["Image"]==p["new_image"] and c["Config"]["Image"]==p["new_tag"]
            and (expected_id is None or c["Id"]==expected_id),"Staged candidate changed")
-    containment(c);verify_resources(c)
+    containment(c);verify_resources(c,p)
     h=c["HostConfig"]
     g.need(h["PidsLimit"]==256,"Wrong candidate PID limit")
     if p["baseline"]=="absent":
@@ -284,7 +329,7 @@ def stage(path):
         g.need(load(path,"stage")==p,"Stage approval changed")
         old=preflight(p);checkpoint(p)
         target=render(p)
-        expected=boundary_hash(old,256) if old is not None else None
+        expected=expected_boundary(old,p) if old is not None else None
         record=g.begin_journal(p)
         try:
             record=g.advance_journal(dict(record,offline=True,baseline=p["baseline"],plan_identity=core_hash(p)),
@@ -302,7 +347,7 @@ def stage(path):
             g.run(*args,"browser",timeout=90)
             c=staged_candidate(p)
             g.need(stopped(c),"Candidate is not stopped")
-            g.need(expected is None or boundary_hash(c)==expected,"Non-PID boundary changed during stopped upgrade")
+            g.need(expected is None or boundary_hash(c)==expected,"Non-PID boundary changed during stopped upgrade (outside approved rendering changes)")
             g.run("python3","security/firewall.py","--apply")
             g.run("python3","security/firewall.py","--check")
             c=staged_candidate(p,c["Id"]);g.need(stopped(c),"Candidate restarted before approval")
@@ -358,7 +403,7 @@ def activate(path):
         except BaseException:
             failure(p,record);raise
 
-def prepare_draft(path,baseline,tag,expected,checkpoint_id):
+def prepare_draft(path,baseline,tag,expected,checkpoint_id,legacy_passkey=False,graphical_shared=False):
     """Collect exact pins in an exclusive, unapproved root-only plan."""
     g.protected(g.ROOT,True,private=False);g.protected(g.ROOT/"security",True,private=False)
     g.protected(g.APPROVALS,True)
@@ -377,6 +422,11 @@ def prepare_draft(path,baseline,tag,expected,checkpoint_id):
            old_tag=None,old_image=None,old_boundary_sha256=None,old_pid_limit=None)
     for name,key in CONFIGS.items():
         file=g.ROOT/name;g.protected(file,private=(name==".env"));p[key]=g.digest(file)
+    g.need(not (legacy_passkey or graphical_shared) or baseline=="stopped","Legacy migration requires stopped baseline")
+    if legacy_passkey:
+        p["legacy_passkey_volume_sha256"]=passkey_fingerprint(g.inspect("volume","inspect",PASSKEY_VOLUME))
+    if graphical_shared:
+        p["graphical_shared"]=True
     found=inventory()
     if baseline=="stopped":
         g.need(found==({g.NAME},VOLUME_NAMES,{g.NETWORK}),"Unexpected stopped resources")
@@ -404,12 +454,14 @@ def main():
     parser.add_argument("--plan",type=Path,required=True)
     parser.add_argument("--baseline",choices=("stopped","absent"))
     parser.add_argument("--tag");parser.add_argument("--image-id");parser.add_argument("--checkpoint-id")
+    parser.add_argument("--legacy-passkey-volume",action="store_true")
+    parser.add_argument("--graphical-shared",action="store_true")
     a=parser.parse_args()
     def interrupted(signum,frame):raise g.Stop("Interrupted; inspect durable journal")
     signal.signal(signal.SIGTERM,interrupted);signal.signal(signal.SIGHUP,interrupted)
     try:
         g.need(os.geteuid()==0,"Run through authorized root administration")
-        if a.mode=="draft":prepare_draft(a.plan,a.baseline,a.tag,a.image_id,a.checkpoint_id)
+        if a.mode=="draft":prepare_draft(a.plan,a.baseline,a.tag,a.image_id,a.checkpoint_id,a.legacy_passkey_volume,a.graphical_shared)
         elif a.mode=="stage":stage(a.plan)
         elif a.mode=="activate":activate(a.plan)
         else:

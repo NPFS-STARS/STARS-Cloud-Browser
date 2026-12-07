@@ -306,3 +306,45 @@ def test_owner_deferred_backup_does_not_allow_unapproved_stage(monkeypatch,tmp_p
     with pytest.raises(g.Stop,match="No offline stage"):
         o.stage(plan)
     assert not g.pending_path().exists()
+
+
+def test_legacy_passkey_requires_exact_identity_and_exclusive_attachment(monkeypatch,tmp_path):
+    p,plan,current,calls,fault,extras,put=fixture(monkeypatch,tmp_path,"stopped")
+    original=g.inspect
+    legacy={"Name":o.PASSKEY_VOLUME,"Driver":"local","Scope":"local",
+            "CreatedAt":"2026-01-01T00:00:00Z","Mountpoint":"/fixture/passkeys",
+            "Labels":None,"Options":None}
+    def inspect(*args):
+        return copy.deepcopy(legacy) if args==("volume","inspect",o.PASSKEY_VOLUME) else original(*args)
+    monkeypatch.setattr(g,"inspect",inspect)
+    with pytest.raises(g.Stop,match="volume ownership"):
+        o.verify_resources(current["c"],p)
+    p["legacy_passkey_volume_sha256"]=o.passkey_fingerprint(legacy)
+    o.verify_resources(current["c"],p)
+    legacy["CreatedAt"]="2026-01-02T00:00:00Z"
+    with pytest.raises(g.Stop,match="identity changed"):
+        o.verify_resources(current["c"],p)
+    legacy["CreatedAt"]="2026-01-01T00:00:00Z"
+    original_run=g.run
+    monkeypatch.setattr(g,"run",lambda *a,**k: "foreign-browser" if "volume="+o.PASSKEY_VOLUME in a else original_run(*a,**k))
+    with pytest.raises(g.Stop,match="Foreign persistent"):
+        o.verify_resources(current["c"],p)
+
+
+def test_legacy_render_and_graphical_boundary_are_exact(monkeypatch,tmp_path):
+    p,plan,current,calls,fault,extras,put=fixture(monkeypatch,tmp_path,"stopped")
+    co=g.ROOT/"compose.yaml"
+    put(co,co.read_text()+'    environment:\n      STARS_BROWSER_PROFILE: /data/profile\nvolumes:\n  browser-passkeys:\n')
+    p.update(legacy_passkey_volume_sha256="a"*64,graphical_shared=True)
+    compose,guard=o.target_texts(p)
+    assert "external: true\n    name: "+o.PASSKEY_VOLUME in compose
+    assert 'STARS_BROWSER_RENDER_MODE: "graphical"' in compose
+    expected=copy.deepcopy(current["c"])
+    expected["HostConfig"]["PidsLimit"]=256
+    expected["Config"]["Env"]+=["STARS_BROWSER_RENDER_MODE=graphical","STARS_BROWSER_PROFILE_ROLE=shared"]
+    assert o.expected_boundary(current["c"],p)==o.boundary_hash(expected)
+    expected["Config"]["Env"]+=["UNAPPROVED=1"]
+    assert o.expected_boundary(current["c"],p)!=o.boundary_hash(expected)
+    q=copy.deepcopy(p);q["baseline"]="absent";q["direction"]="fresh-install"
+    with pytest.raises(g.Stop,match="Invalid legacy"):
+        o.validate(q)

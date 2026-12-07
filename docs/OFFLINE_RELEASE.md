@@ -61,3 +61,19 @@ not permit removal of the only recoverable state, bypass of isolation,
 authentication, scheduler or owner-session controls, or fabrication of evidence.
 Existing backups need not be destroyed. A later owner can select required
 verification again. No production migration is performed by this policy change.
+
+
+## Legacy local passkey volume and graphical migration
+
+For an explicitly reviewed stopped baseline only, `draft --legacy-passkey-volume`
+pins the original dedicated, unlabeled local passkey volume's Docker metadata.
+The expected exact volume name, mount destination, exclusive attachment, local
+driver, lack of options and full metadata fingerprint are rechecked at each
+stage. Compose declares the existing volume external by its exact name; it is
+not copied, relabeled, recreated or deleted. Fresh installs cannot use this path.
+
+The optional `--graphical-shared` draft switch adds only the two reviewed
+render/profile environment values. The boundary comparison models exactly
+those additions and the 256-task ceiling, while continuing to reject any other
+runtime change. Both choices are included in the protected plan identity. No
+approval or recovery evidence is inferred by drafting.
