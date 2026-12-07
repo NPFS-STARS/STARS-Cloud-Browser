@@ -351,12 +351,37 @@ def stop(proc):
         time.sleep(0.2)
     raise RuntimeError("old service listener did not stop")
 
+def verify_service_isolation():
+    # This probe runs in the exact candidate's isolated container namespace.
+    forbidden = {"cupsd", "cups-browsed", "sshd", "avahi-daemon", "Xorg", "Xvnc", "x11vnc"}
+    from pathlib import Path
+    running = set()
+    for entry in Path("/proc").glob("[0-9]*/comm"):
+        try:
+            running.add(entry.read_text().strip())
+        except FileNotFoundError:
+            continue  # A short-lived process may exit during enumeration.
+    need(not (forbidden & running), "unexpected daemon in isolated runtime")
+    listeners = set()
+    for name in ("tcp", "tcp6"):
+        path = Path("/proc/net") / name
+        if not path.exists():
+            continue
+        for line in path.read_text().splitlines()[1:]:
+            fields = line.split()
+            if fields[3] == "0A":
+                listeners.add(int(fields[1].split(":")[1], 16))
+    need(listeners == {8811}, "unexpected TCP listener in isolated runtime")
+    print("isolated service surface verified: only application TCP port; unused daemons absent")
+
 async def ready(client, proc):
     for _ in range(90):
         need(proc.poll() is None,"service exited")
         try:
             r=await client.get("/healthz")
-            if r.status_code==200 and r.json().get("ready") is True: return
+            if r.status_code==200 and r.json().get("ready") is True:
+                verify_service_isolation()
+                return
         except httpx.HTTPError: pass
         await asyncio.sleep(1)
     raise RuntimeError("candidate startup timeout")
