@@ -211,12 +211,12 @@ def reference_container():
           "RestartPolicy":{"Name":"no"},"PortBindings":{"8811/tcp":[{"HostIp":"127.0.0.1","HostPort":"8811"}]},
           "CapDrop":["ALL"],"SecurityOpt":["no-new-privileges:true",'seccomp={"defaultAction":"SCMP_ACT_ERRNO"}'],
           "NetworkMode":g.NETWORK,"IpcMode":"private","Memory":1258291200,
-          "PidsLimit":160,"NanoCpus":1250000000,"ShmSize":268435456},
+          "PidsLimit":256,"NanoCpus":1250000000,"ShmSize":268435456},
         "NetworkSettings":{"Networks":{g.NETWORK:{}}},
         "Mounts":[{"Type":"volume","Name":name,"Destination":dest,"RW":True} for name,dest in g.VOLUMES]}
 
 @pytest.mark.parametrize("field,value",[
-    ("Privileged",True),("CapAdd",["SYS_ADMIN"]),("Memory",0),("PidsLimit",0),
+    ("Privileged",True),("CapAdd",["SYS_ADMIN"]),("Memory",0),("PidsLimit",0),("PidsLimit",257),("PidsLimit",-1),
     ("NanoCpus",0),("NetworkMode","host"),("PidMode","host"),("IpcMode","host"),
     ("PublishAllPorts",True),("SecurityOpt",["no-new-privileges:true","seccomp=unconfined"]),
     ("Devices",[{"PathOnHost":"/dev/sda"}]),("DeviceRequests",[{}])])
