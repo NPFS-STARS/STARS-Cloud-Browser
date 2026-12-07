@@ -76,3 +76,41 @@ References:
 - https://security-team.debian.org/security_tracker.html
 - https://packages.debian.org/trixie/debian-security-support
 - https://www.debian.org/releases/trixie/release-notes/issues
+
+
+## Hardening candidate follow-up
+
+The previous accepted Chromium image contained 261 Debian binaries and
+systemd-integrated D-Bus session packages. The candidate requests Debian's
+supported dbus-x11 alternative, keeps required client libraries, upgrades
+installed base packages from the signed configured repositories without
+removals, and retains the original security floors and wheel lock. The
+inventory gate checks both engines for forbidden server/session packages.
+Do not claim reduced package count or repaired advisories until the new
+installed inventory and exact-image vendor audit are available.
+
+The service acceptance probe checks for unused daemon processes and
+requires only the application TCP listener inside its offline container.
+This is an isolated runtime check, not a host firewall or production
+network attestation. Request bodies are bounded before JSON/form parsing
+(1 MiB ordinary, 1 KiB login, 16 MiB plus 256 KiB multipart overhead),
+with four concurrent body-processing requests and bounded receive time.
+Download staging is time-limited; the original tmpfs quota still bounds
+browser temporary storage. Browser-internal parsers are not patched by
+these controls. HTTP concurrency/backlog and idle keep-alive are bounded.
+
+Schema 2 review records include the sorted installed binary names and
+versions for each source record, plus separate applicability_evidence and
+mitigation_evidence fields. Fingerprints change when the binary set changes.
+Earlier schema 1 decisions must be re-reviewed. A documented mitigation
+is not independent proof of effectiveness or owner acceptance. Re-audit
+the exact newly built artifact after both engine regressions and paired
+reproducibility pass. No production change or automatic advisory waiver.
+Rollback: retain the original accepted artifact, and revert the candidate
+commits if an engine, recovery or confinement regression is identified.
+
+References:
+- https://packages.debian.org/trixie/dbus-user-session
+- https://packages.debian.org/trixie/dbus-x11
+- https://www.debian.org/doc/manuals/debian-faq/pkgtools
+- https://uvicorn.dev/settings/
