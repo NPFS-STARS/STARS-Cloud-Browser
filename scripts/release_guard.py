@@ -432,6 +432,68 @@ async def request_intervention():
                 "ai_paused":True,"human_intervention_requested":True,
                 "manual_active":False},"human request did not pause AI")
 
+def resource_sample():
+    # Test container only: numeric cgroup counters, never process arguments,
+    # browser data, environment, cookies, or response contents.
+    from pathlib import Path
+    result = {}
+    for name in ("memory.current", "memory.peak", "memory.max", "memory.events",
+                 "pids.current", "pids.max", "pids.events", "cpu.stat"):
+        try:
+            value = (Path("/sys/fs/cgroup") / name).read_text()[:1024].strip()
+        except OSError:
+            continue
+        if all(ch.isdigit() or ch.isalpha() or ch in "_ \n\t" for ch in value):
+            result[name] = value
+    return result
+
+async def tab_stress(client, owner, proc):
+    """Repeat the timed-out owner operation; never retry an uncertain mutation."""
+    import json
+    from statistics import median
+    headers = {**owner, "X-Stars-Manual":"1"}
+    timings = []
+    phase = "initial"
+    cycle = 0
+    print("TAB_STRESS_START", json.dumps(resource_sample(), sort_keys=True), flush=True)
+    try:
+        for cycle in range(1, 21):
+            phase = "lease_renew"
+            need((await client.post("/api/manual", headers=owner,
+                                    json={"action":"renew"})).status_code == 200, phase)
+            phase = "before_status"
+            before = await client.get("/api/status", headers=owner)
+            need(before.status_code == 200 and len(before.json().get("tabs", [])) == 1
+                 and before.json().get("manual_owned") is True, phase)
+            phase = "owner_screenshot"
+            picture = await client.get("/api/screenshot", headers=owner)
+            need(picture.status_code == 200 and picture.content.startswith(bytes.fromhex("ffd8")), phase)
+            phase = "tab_new"
+            started = time.monotonic()
+            response = await client.post("/api/command", headers=headers, json={"op":"tab_new"})
+            elapsed = time.monotonic() - started
+            need(response.status_code == 200 and response.json().get("tab") == 1, phase)
+            timings.append(elapsed)
+            phase = "after_create_status"
+            after = await client.get("/api/status", headers=owner)
+            need(after.status_code == 200 and len(after.json().get("tabs", [])) == 2
+                 and after.json().get("tab") == 1, phase)
+            print(f"TAB_STRESS_CYCLE {cycle} new_ms={elapsed*1000:.1f}", flush=True)
+            # Keep the final second tab for the existing privacy restart check.
+            if cycle < 20:
+                phase = "tab_close"
+                closed = await client.post("/api/command", headers=headers, json={"op":"tab_close"})
+                need(closed.status_code == 200 and closed.json().get("tab") == 0, phase)
+        print("TAB_STRESS_OK", json.dumps({"cycles": len(timings),
+              "median_new_ms": round(median(timings)*1000, 1),
+              "max_new_ms": round(max(timings)*1000, 1),
+              "resources": resource_sample()}, sort_keys=True), flush=True)
+    except Exception as exc:
+        print("TAB_STRESS_FAILURE", json.dumps({"cycle": cycle, "phase": phase,
+              "exception": type(exc).__name__, "service_alive": proc.poll() is None,
+              "resources": resource_sample()}, sort_keys=True), flush=True)
+        raise
+
 async def main():
     proc=start()
     try:
@@ -474,8 +536,7 @@ async def main():
             need(picture.status_code==200 and picture.content.startswith(bytes.fromhex("ffd8")),"owner JPEG capture")
             need((await c.post("/api/command",headers=a,json={"op":"tab_new"})).status_code==409,
                  "unmarked private input accepted")
-            need((await c.post("/api/command",headers={**a,"X-Stars-Manual":"1"},
-                               json={"op":"tab_new"})).status_code==200,"owner manual command failed")
+            await tab_stress(c, a, proc)
             await mcp_check(True)
             # Restart the actual service process, keeping only synthetic tmpfs state.
             # This is NOT a container/host cold boot or a production restore.
