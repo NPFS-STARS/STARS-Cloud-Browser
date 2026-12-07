@@ -1,6 +1,6 @@
 # Small glibc Linux base. Alpine/musl is not supported by Chromium/Playwright.
-# Resolve and pin python:3.12-slim-bookworm to an approved digest before production.
-FROM python:3.12-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df
+# Trixie evaluation only; digest resolved and verified against official registry.
+FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -15,10 +15,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # Install ONLY distro Chromium and required CA/fonts; Debian supplies native libs.
 # Xvfb is a local-only optional graphical display. No VNC or public debugging port.
 COPY security/debian-security-floors.txt scripts/check_debian_security_floors.py /tmp/stars-build/
+# Update installed base packages, and prefer Debian's non-systemd session bus.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-       chromium ca-certificates fonts-liberation xvfb xauth \
+    && apt-get upgrade -y --no-remove --no-install-recommends \
+    && apt-get install -y --no-remove --no-install-recommends \
+       chromium ca-certificates fonts-liberation xvfb xauth dbus-x11 \
        libzstd1 libpam-modules libpam-modules-bin libpam-runtime libpam0g zlib1g \
+       libssl3t64 openssl openssl-provider-legacy login.defs passwd \
     && dpkg-query -W > /tmp/stars-build/debian-inventory.txt \
     && python /tmp/stars-build/check_debian_security_floors.py \
        --floor /tmp/stars-build/debian-security-floors.txt \
