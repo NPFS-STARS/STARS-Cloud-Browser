@@ -13,6 +13,17 @@ async def main():
     tool = service.mcp._tool_manager.get_tool
     await controller.start()
     try:
+        # Fresh durable state must deny AI until an explicit secure handoff.
+        assert manual.secure_private() and manual.intervention_active()
+        try:
+            await tool("browser_snapshot").fn()
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError("Fresh store allowed AI access")
+        await manual.change("synthetic-owner", "secure_take")
+        await manual.change("synthetic-owner", "secure_release", scrub=controller.clear_sensitive_tabs)
+        assert not manual.private()
         page = controller._page()
         await page.set_content('<title>Handoff test</title><button id="button" onclick="this.textContent=\'Human clicked\'">Initial</button>')
         assert "Initial" in await tool("browser_snapshot").fn()

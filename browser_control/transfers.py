@@ -95,7 +95,7 @@ class TransferStore:
                 rec.size = size
                 self.records[rec.id] = rec
                 return rec.summary()
-            except Exception:
+            except (Exception, asyncio.CancelledError):
                 rec.path.unlink(missing_ok=True)
                 raise
             finally:

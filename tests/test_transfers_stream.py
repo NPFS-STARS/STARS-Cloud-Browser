@@ -148,6 +148,8 @@ def service_module(monkeypatch, tmp_path):
     module.controller.transfers = TransferStore(tmp_path / 'api')
     tmp_path.chmod(0o700)
     monkeypatch.setenv('STARS_BROWSER_PASSKEY_DB', str(tmp_path/'credentials.sqlite3'))
+    module.manual.privacy.set(False)
+    module.manual.intervention.set(False)  # Explicit synthetic session setup.
     monkeypatch.setenv('STARS_BROWSER_UI_SECRET', 's' * 48)
     monkeypatch.setenv('STARS_BROWSER_MCP_TOKEN', 'm' * 48)
     monkeypatch.setenv('STARS_BROWSER_ALLOWED_HOST', 'private.ts.net')
@@ -308,6 +310,8 @@ async def test_unattended_policy_does_not_authenticate_mcp_or_viewer(service_mod
     monkeypatch.setenv("STARS_BROWSER_PASSKEY_DB",str(tmp_path/"credentials.db"))
     monkeypatch.setattr(ai_policy,"_runtime_revoked",False)
     ai_policy.set_revoked(False)
+    service_module.manual.privacy.set(False)
+    service_module.manual.intervention.set(False)
     transport=httpx.ASGITransport(app=service_module.app)
     async with httpx.AsyncClient(transport=transport,base_url="https://private.ts.net") as client:
         assert (await client.get("/api/files")).status_code==401

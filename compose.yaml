@@ -17,7 +17,7 @@ services:
       - seccomp=/opt/stars-cloud-browser/security/seccomp_profile.json
     cap_drop:
       - ALL
-    pids_limit: 160
+    pids_limit: 256
     mem_limit: 1200m
     cpus: 1.25
     shm_size: 256m

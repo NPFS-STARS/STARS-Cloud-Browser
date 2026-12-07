@@ -172,7 +172,7 @@ def verify_baseline(c):
          h.get("PidMode")!="host" and h.get("IpcMode")=="private" and
          h.get("UTSMode")!="host" and not h.get("Devices") and not h.get("DeviceRequests"),
          "Unexpected namespace, network or device access")
-    need(0<h["Memory"]<=1258291200 and 0<h["PidsLimit"]<=160 and
+    need(0<h["Memory"]<=1258291200 and 0<h["PidsLimit"]<=256 and
          0<h["NanoCpus"]<=1250000000 and 0<h["ShmSize"]<=268435456,
          "Unexpected or unbounded production resources")
     mounts=c["Mounts"]
@@ -262,7 +262,7 @@ def smoke(tag, expected):
               "--read-only","--user","10001:10001","--cap-drop","ALL",
               "--security-opt","no-new-privileges:true",
               "--security-opt","seccomp="+str(seccomp),"--init",
-              "--pids-limit","160","--memory","1200m","--cpus","1.25",
+              "--pids-limit","256","--memory","1200m","--cpus","1.25",
               "--shm-size","256m","--env","STARS_BROWSER_CHROMIUM_SANDBOX=1",
               "--env","STARS_BROWSER_RENDER_MODE=headless",
               "--env","STARS_BROWSER_UNATTENDED_AI=0",
@@ -432,6 +432,122 @@ async def request_intervention():
                 "ai_paused":True,"human_intervention_requested":True,
                 "manual_active":False},"human request did not pause AI")
 
+def resource_sample():
+    # Test container only: numeric cgroup counters, never process arguments,
+    # browser data, environment, cookies, or response contents.
+    from pathlib import Path
+    result = {}
+    for name in ("memory.current", "memory.peak", "memory.max", "memory.events",
+                 "pids.current", "pids.peak", "pids.max", "pids.events", "cpu.stat"):
+        try:
+            value = (Path("/sys/fs/cgroup") / name).read_text()[:1024].strip()
+        except OSError:
+            continue
+        if all(ch.isdigit() or ch.isalpha() or ch in "_ \n\t" for ch in value):
+            result[name] = value
+    return result
+
+async def tab_stress(client, owner, proc):
+    """Repeat the timed-out owner operation; never retry an uncertain mutation."""
+    import json
+    from statistics import median
+    headers = {**owner, "X-Stars-Manual":"1"}
+    timings = []
+    phase = "initial"
+    cycle = 0
+    print("TAB_STRESS_START", json.dumps(resource_sample(), sort_keys=True), flush=True)
+    try:
+        for cycle in range(1, 21):
+            phase = "lease_renew"
+            need((await client.post("/api/manual", headers=owner,
+                                    json={"action":"renew"})).status_code == 200, phase)
+            phase = "before_status"
+            before = await client.get("/api/status", headers=owner)
+            need(before.status_code == 200 and len(before.json().get("tabs", [])) == 1
+                 and before.json().get("manual_owned") is True, phase)
+            phase = "owner_screenshot"
+            picture = await client.get("/api/screenshot", headers=owner)
+            need(picture.status_code == 200 and picture.content.startswith(bytes.fromhex("ffd8")), phase)
+            phase = "tab_new"
+            started = time.monotonic()
+            response = await client.post("/api/command", headers=headers, json={"op":"tab_new"})
+            elapsed = time.monotonic() - started
+            need(response.status_code == 200 and response.json().get("tab") == 1, phase)
+            timings.append(elapsed)
+            phase = "after_create_status"
+            after = await client.get("/api/status", headers=owner)
+            need(after.status_code == 200 and len(after.json().get("tabs", [])) == 2
+                 and after.json().get("tab") == 1, phase)
+            print(f"TAB_STRESS_CYCLE {cycle} new_ms={elapsed*1000:.1f}", flush=True)
+            # Keep the final second tab for the existing privacy restart check.
+            if cycle < 20:
+                phase = "tab_close"
+                closed = await client.post("/api/command", headers=headers, json={"op":"tab_close"})
+                need(closed.status_code == 200 and closed.json().get("tab") == 0, phase)
+        print("TAB_STRESS_OK", json.dumps({"cycles": len(timings),
+              "median_new_ms": round(median(timings)*1000, 1),
+              "max_new_ms": round(max(timings)*1000, 1),
+              "resources": resource_sample()}, sort_keys=True), flush=True)
+    except Exception as exc:
+        print("TAB_STRESS_FAILURE", json.dumps({"cycle": cycle, "phase": phase,
+              "exception": type(exc).__name__, "service_alive": proc.poll() is None,
+              "resources": resource_sample()}, sort_keys=True), flush=True)
+        raise
+
+async def five_tab_stress(client, owner):
+    """Exercise the supported five-tab ceiling and deny a sixth, under the same sandbox."""
+    import json
+    headers = {**owner, "X-Stars-Manual":"1"}
+    initial = resource_sample()
+    need(initial.get("pids.max") == "256", "unexpected qualification PID ceiling")
+    need("pids.events" in initial and "memory.events" in initial,
+         "missing cgroup resource counters")
+    def count_events(sample, filename, key):
+        return int(dict(line.split() for line in sample[filename].splitlines())[key])
+    async def status(expected):
+        r = await client.get("/api/status", headers=owner)
+        need(r.status_code == 200, "five-tab status")
+        data = r.json()
+        need(data.get("manual_owned") is True and data.get("privacy_active") is True
+             and len(data.get("tabs", [])) == expected, "five-tab ownership or count")
+    async def command(op, expected):
+        r = await client.post("/api/command", headers=headers, json={"op":op})
+        need(r.status_code == 200 and r.json().get("tab") == expected, "five-tab " + op)
+    # The two-tab stress leaves two tabs open for the privacy restart check.
+    await status(2)
+    await command("tab_close", 0)
+    await status(1)
+    for cycle in range(1, 6):
+        need((await client.post("/api/manual", headers=owner,
+                                json={"action":"renew"})).status_code == 200, "five-tab renewal")
+        for index in range(1, 5):
+            await command("tab_new", index)
+            await status(index + 1)
+        peak = resource_sample()
+        r = await client.post("/api/command", headers=headers, json={"op":"tab_new"})
+        need(r.status_code == 400, "sixth tab must be rejected")
+        await status(5)
+        for index in range(5):
+            r = await client.post("/api/command", headers=headers,
+                                  json={"op":"tab_select","index":index})
+            need(r.status_code == 200 and r.json().get("tab") == index, "five-tab selection")
+            picture = await client.get("/api/screenshot", headers=owner)
+            need(picture.status_code == 200 and picture.content.startswith(bytes.fromhex("ffd8")),
+                 "five-tab screenshot")
+        for index in range(3, -1, -1):
+            await command("tab_close", index)
+            await status(index + 1)
+        print("FIVE_TAB_CYCLE", json.dumps({"cycle": cycle, "resources": peak}, sort_keys=True), flush=True)
+    # Retain the existing restart scenario with a second tab.
+    await command("tab_new", 1)
+    await status(2)
+    final = resource_sample()
+    need(count_events(final,"pids.events","max") == 0, "PID ceiling rejected tasks")
+    for key in ("oom", "oom_kill", "max"):
+        need(count_events(final,"memory.events",key) == 0, "memory pressure event: " + key)
+    print("FIVE_TAB_STRESS_OK", json.dumps({"cycles": 5, "max_tabs": 5,
+          "extra_tab_rejections": 5, "resources": final}, sort_keys=True), flush=True)
+
 async def main():
     proc=start()
     try:
@@ -453,6 +569,14 @@ async def main():
                                json={"action":"secure_take"})).status_code==403,"cross-origin write accepted")
             need((await c.post("/api/manual",headers={"Cookie":a["Cookie"]},
                                json={"action":"secure_take"})).status_code==403,"missing CSRF accepted")
+            # Fresh store must remain private before an authenticated secure release.
+            await mcp_check(True)
+            r=await c.post("/api/manual",headers=a,json={"action":"release"})
+            need(r.status_code==409,"fresh store allowed ordinary release")
+            r=await c.post("/api/manual",headers=a,json={"action":"secure_take"})
+            need(r.status_code==200,"initial secure take failed")
+            r=await c.post("/api/manual",headers=a,json={"action":"secure_release"})
+            need(r.status_code==200 and r.json().get("privacy_active") is False,"initial secure release failed")
             await mcp_check(False)
             r=await c.post("/api/manual",headers=a,json={"action":"secure_take"})
             need(r.status_code==200 and r.json().get("privacy_active") is True,"privacy latch not engaged")
@@ -466,8 +590,8 @@ async def main():
             need(picture.status_code==200 and picture.content.startswith(bytes.fromhex("ffd8")),"owner JPEG capture")
             need((await c.post("/api/command",headers=a,json={"op":"tab_new"})).status_code==409,
                  "unmarked private input accepted")
-            need((await c.post("/api/command",headers={**a,"X-Stars-Manual":"1"},
-                               json={"op":"tab_new"})).status_code==200,"owner manual command failed")
+            await tab_stress(c, a, proc)
+            await five_tab_stress(c, a)
             await mcp_check(True)
             # Restart the actual service process, keeping only synthetic tmpfs state.
             # This is NOT a container/host cold boot or a production restore.
@@ -532,7 +656,7 @@ def runtime_acceptance(tag, expected):
         name="stars-browser-accept-"+uuid.uuid4().hex
         cmd=("docker","run","--rm","--pull=never","--network","none","--read-only",
              "--user","10001:10001","--cap-drop","ALL","--security-opt","no-new-privileges:true",
-             "--security-opt","seccomp="+str(seccomp),"--init","--pids-limit","160",
+             "--security-opt","seccomp="+str(seccomp),"--init","--pids-limit","256",
              "--memory","1200m","--cpus","1.25","--shm-size","256m",
              "--env","STARS_BROWSER_CHROMIUM_SANDBOX=1","--env","STARS_BROWSER_RENDER_MODE="+mode,
              "--env","STARS_BROWSER_UNATTENDED_AI=0","--env","STARS_BROWSER_PROFILE_ROLE=shared",

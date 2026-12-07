@@ -8,7 +8,9 @@ from browser_control.privacy import PrivacyLatch
 def latch(tmp_path,monkeypatch):
     tmp_path.chmod(0o700)
     monkeypatch.setenv("STARS_BROWSER_PASSKEY_DB",str(tmp_path/"state.db"))
-    return PrivacyLatch()
+    state = PrivacyLatch()
+    state.set(False)  # Fixture represents an explicitly released session.
+    return state
 
 @pytest.mark.asyncio
 async def test_handoff_race_stress(latch):
