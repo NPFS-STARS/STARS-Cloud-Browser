@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""Protected offline deployment: stage stopped, review exact boundary, then activate.
+
+No implicit fallback from the healthy upgrade path. No pulls/builds, volume
+deletion, credential creation, journal clearing, or automatic downgrade.
+"""
+import argparse
+from contextlib import contextmanager
+import copy
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import stat
+import time
+
+try:
+    from . import release_guard as g
+except ImportError:
+    import release_guard as g
+
+PROJECT = "stars-cloud-browser"
+CONFIGS = {"compose.yaml":"compose_sha256","security/startup_guard.py":"guard_sha256",
+           "security/seccomp_profile.json":"seccomp_sha256","security/firewall.py":"firewall_sha256",
+           ".env":"env_sha256"}
+VOLUME_NAMES = {n for n,_ in g.VOLUMES}
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+
+def boundary_hash(c, pid=None):
+    data=copy.deepcopy(c)
+    if pid is not None:data["HostConfig"]["PidsLimit"]=pid
+    h=data["HostConfig"]
+    return fingerprint([g.boundary(data),data.get("AppArmorProfile"),h.get("Init"),
+                        h.get("Runtime"),h.get("CgroupParent"),h.get("MaskedPaths"),
+                        h.get("ReadonlyPaths"),data["Config"].get("Healthcheck")])
+
+def core_hash(p):
+    # Activation may add only its independently approved boundary/evidence and
+    # a new expiry; all stage identity, gates and recovery data remain bound.
+    return fingerprint({k:v for k,v in p.items() if k not in
+                        ("activation_approved","target_boundary_sha256","activation_evidence_ref","expires_at")})
+
+def validate(p, phase="draft"):
+    g.need(p.get("schema")==1 and p.get("baseline") in ("stopped","absent"),"Explicit offline baseline required")
+    g.need(p.get("direction")==("offline-upgrade" if p["baseline"]=="stopped" else "fresh-install"),"Wrong offline direction")
+    for field,pattern in (("new_tag",g.TAG),("new_image",g.DIGEST),("revision",g.REV),
+                           ("target_compose_sha256",g.SHA),("target_guard_sha256",g.SHA),
+                           ("checkpoint_sha256",g.SHA)):
+        g.need(isinstance(p.get(field),str) and pattern.fullmatch(p[field]),"Invalid "+field)
+    for field in CONFIGS.values():
+        g.need(isinstance(p.get(field),str) and g.SHA.fullmatch(p[field]),"Invalid "+field)
+    g.need(isinstance(p.get("checkpoint_id"),str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}",p["checkpoint_id"]),"Invalid checkpoint")
+    if p["baseline"]=="stopped":
+        for field,pattern in (("old_tag",g.TAG),("old_image",g.DIGEST),("old_boundary_sha256",g.SHA)):
+            g.need(isinstance(p.get(field),str) and pattern.fullmatch(p[field]),"Invalid "+field)
+        g.need(p["new_image"]!=p["old_image"] and p["new_tag"]!=p["old_tag"],"Not an upgrade")
+        g.need(type(p.get("old_pid_limit")) is int and p["old_pid_limit"] in (160,256),"Unsupported stopped PID baseline")
+    else:
+        g.need(all(k in p and p[k] is None for k in ("old_tag","old_image","old_boundary_sha256","old_pid_limit")),
+               "Fresh install must explicitly have no old installation")
+        g.need(p["target_compose_sha256"]==p["compose_sha256"] and p["target_guard_sha256"]==p["guard_sha256"],
+               "Fresh install requires pre-provisioned candidate-pinned configuration")
+    if phase!="draft":
+        g.need(p.get("approved") is True,"No offline stage approval")
+        gates=p.get("gates",{})
+        g.need(isinstance(gates,dict) and all(gates.get(k)=="passed" for k in g.REQUIRED),
+               "Independent release acceptance incomplete")
+        now=dt.datetime.now(dt.timezone.utc)
+        expires=dt.datetime.fromisoformat(p["expires_at"])
+        g.need(expires.tzinfo is not None and now<expires<=now+dt.timedelta(hours=24),"Approval expired or too broad")
+        g.need(isinstance(p.get("evidence_ref"),str) and 0<len(p["evidence_ref"])<=512,"Missing evidence reference")
+        if phase=="stage":
+            g.need(p.get("activation_approved") is False and p.get("target_boundary_sha256") is None,
+                   "Stage plan must not pre-approve activation")
+        else:
+            g.need(p.get("activation_approved") is True and isinstance(p.get("target_boundary_sha256"),str)
+                   and g.SHA.fullmatch(p["target_boundary_sha256"]),"No exact staged-boundary approval")
+            g.need(isinstance(p.get("activation_evidence_ref"),str) and 0<len(p["activation_evidence_ref"])<=512,
+                   "Missing activation evidence")
+
+def inventory():
+    # Every list operation must succeed; an inspection failure is not absence.
+    project="label=com.docker.compose.project="+PROJECT
+    names=set(g.run("docker","ps","-a","--filter",project,"--format","{{.Names}}").splitlines())
+    names.update(g.run("docker","ps","-a","--filter","name=^/"+g.NAME+"$","--format","{{.Names}}").splitlines())
+    volumes=set(g.run("docker","volume","ls","--filter",project,"--format","{{.Name}}").splitlines())
+    volumes.update(set(g.run("docker","volume","ls","--format","{{.Name}}").splitlines()) & VOLUME_NAMES)
+    networks=set(g.run("docker","network","ls","--filter",project,"--format","{{.Name}}").splitlines())
+    networks.update(set(g.run("docker","network","ls","--format","{{.Name}}").splitlines()) & {g.NETWORK})
+    return names,volumes,networks
+
+def stopped(c):
+    return c["State"]["Running"] is False and c["State"]["Status"] in ("exited","created") and not c["State"].get("Restarting") and not c["State"].get("Paused")
+
+def owned(c):
+    labels=c["Config"].get("Labels") or {}
+    return labels.get("com.docker.compose.project")==PROJECT and labels.get("com.docker.compose.service")=="browser"
+
+def check_config(p,target=False):
+    for name,key in CONFIGS.items():
+        path=g.ROOT/name
+        g.protected(path,private=(name==".env"))
+        if target and name=="compose.yaml":key="target_compose_sha256"
+        if target and name=="security/startup_guard.py":key="target_guard_sha256"
+        g.need(g.digest(path)==p[key],"Configuration changed: "+name)
+
+def checkpoint(p):
+    if p["baseline"]=="stopped":
+        folder=g.checkpoint(p)
+    else:
+        folder=g.ROOT/"backups"/p["checkpoint_id"]
+        g.protected(g.ROOT/"backups",True);g.protected(folder,True)
+    manifest=folder/"release-checkpoint.json";g.protected(manifest)
+    g.need(g.digest(manifest)==p["checkpoint_sha256"],"Checkpoint digest mismatch")
+    data=json.loads(manifest.read_text(),object_pairs_hook=g.unique_keys)
+    g.need(data.get("cutover_eligible") is True and data.get("independent_review_pending") is False,
+           "Independent recovery checkpoint not accepted")
+    if p["baseline"]=="absent":
+        g.need(data.get("kind")=="preinstall-recovery" and data.get("baseline")=="absent"
+               and "image" in data and data["image"] is None,"Wrong fresh recovery manifest")
+    entries=data.get("files",{})
+    required={"compose.yaml":p["compose_sha256"],"startup_guard.py":p["guard_sha256"],
+              "seccomp_profile.json":p["seccomp_sha256"],"firewall.py":p["firewall_sha256"]}
+    g.need(isinstance(entries,dict) and all(entries.get(k)==v for k,v in required.items())
+           and "restore-evidence.json" in entries and "rollback-evidence.json" in entries,
+           "Incomplete offline recovery evidence")
+    if p["baseline"]=="absent":g.need("absence-evidence.json" in entries,"Missing preinstall absence evidence")
+    for name,digest in entries.items():
+        g.need(re.fullmatch(r"[A-Za-z0-9_.-]{1,80}",name) and name not in (".","..")
+               and isinstance(digest,str) and g.SHA.fullmatch(digest),"Invalid checkpoint entry")
+        path=folder/name;g.protected(path)
+        g.need(path.stat().st_size>0 and g.digest(path)==digest,"Changed checkpoint artifact")
+    return folder
+
+def candidate(p):
+    image=g.image(p["new_tag"])
+    cfg=image["Config"]
+    g.need(image["Id"]==p["new_image"] and cfg["User"]=="10001:10001" and not cfg.get("Volumes"),
+           "Candidate image identity or metadata mismatch")
+    g.need((cfg.get("Labels") or {}).get("org.opencontainers.image.revision")==p["revision"],"Candidate revision mismatch")
+
+def render(p):
+    compose=(g.ROOT/"compose.yaml").read_text()
+    guard=(g.ROOT/"security/startup_guard.py").read_text()
+    if p["baseline"]=="stopped":
+        compose,guard=g.render(p,compose,guard)
+        pattern=r"(?m)^([ \t]*pids_limit:[ \t]*)"+str(p["old_pid_limit"])+r"([ \t]*)$"
+        compose,count=re.subn(pattern,lambda m:m[1]+"256"+m[2],compose)
+        g.need(count==1,"PID migration not unique")
+    g.need(hashlib.sha256(compose.encode()).hexdigest()==p["target_compose_sha256"]
+           and hashlib.sha256(guard.encode()).hexdigest()==p["target_guard_sha256"],"Unapproved target configuration")
+    g.need(re.findall(r"(?m)^\s*image:\s*(\S+)\s*$",compose)==[p["new_tag"]],"Wrong Compose image pin")
+    g.need(re.findall(r"(?m)^\s*pids_limit:\s*(\d+)\s*$",compose)==["256"],"Wrong target PID ceiling")
+    g.need(re.findall(r"(?m)^IMAGE = '([^']+)'$",guard)==[p["new_image"]]
+           and guard.count("'"+p["new_tag"]+"'")==1,"Wrong startup image pin")
+    g.need(re.findall(r"(?m)^SECCOMP = '([0-9a-f]{64})'$",guard)==[p["seccomp_sha256"]],"Wrong startup seccomp pin")
+    return compose,guard
+
+def compose_check(tag):
+    g.run("docker","compose","config","--quiet")
+    g.need(g.run("docker","compose","config","--services").splitlines()==["browser"],"Unexpected Compose services")
+    g.need(g.run("docker","compose","config","--images").splitlines()==[tag],"Unexpected resolved image")
+
+def containment(c):
+    g.verify_baseline(c)
+    h=c["HostConfig"]
+    g.need(h.get("Init") is True and bool(c.get("AppArmorProfile")) and c["AppArmorProfile"]!="unconfined",
+           "Missing init or AppArmor confinement")
+    g.need(h.get("PidMode")!="host" and h.get("UsernsMode")!="host" and h.get("CgroupnsMode")!="host",
+           "Host namespace not permitted")
+    sec=[x[len("seccomp="):] for x in h["SecurityOpt"] if x.startswith("seccomp=")]
+    g.need(len(sec)==1 and json.loads(sec[0])==json.loads((g.ROOT/"security/seccomp_profile.json").read_text()),
+           "Installed seccomp differs from pinned policy")
+    g.need(re.fullmatch(r"[0-9a-f]{64}",c["Id"]) is not None,"Invalid container identity")
+
+def verify_resources(c):
+    g.need(inventory()==({g.NAME},VOLUME_NAMES,{g.NETWORK}),"Unexpected project resources")
+    net=g.inspect("network","inspect",g.NETWORK)
+    g.need(net["Name"]==g.NETWORK and net["Driver"]=="bridge" and net.get("EnableIPv6") is False
+           and (net.get("Labels") or {}).get("com.docker.compose.project")==PROJECT
+           and len(net["IPAM"]["Config"])==1 and net["IPAM"]["Config"][0]["Subnet"]=="172.30.251.0/28",
+           "Unexpected project network")
+    g.need(set((net.get("Containers") or {}))<={c["Id"]},"Foreign network attachment")
+    for name in VOLUME_NAMES:
+        v=g.inspect("volume","inspect",name)
+        g.need(v["Name"]==name and v["Driver"]=="local" and not v.get("Options")
+               and (v.get("Labels") or {}).get("com.docker.compose.project")==PROJECT,"Unexpected volume ownership")
+        refs=set(g.run("docker","ps","-a","--filter","volume="+name,"--format","{{.Names}}").splitlines())
+        g.need(refs<={g.NAME},"Foreign persistent-volume attachment")
+
+def preflight(p):
+    g.need(not os.path.lexists(g.pending_path()),"Pending cutover journal")
+    check_config(p);candidate(p);render(p)
+    g.need(shutil.disk_usage(g.ROOT).free>=2*1024**3,"Less than 2 GiB free")
+    found=inventory()
+    if p["baseline"]=="absent":
+        g.need(found==(set(),set(),set()),"Fresh baseline has existing resources; refusing adoption")
+        compose_check(p["new_tag"])
+        return None
+    g.need(found==({g.NAME},VOLUME_NAMES,{g.NETWORK}),"Stopped baseline resources missing or unexpected")
+    c=g.container()
+    g.need(stopped(c),"Existing browser is not stopped")
+    g.need(c["Image"]==p["old_image"] and c["Config"]["Image"]==p["old_tag"]
+           and g.image(p["old_tag"])["Id"]==p["old_image"],"Rollback image mismatch")
+    containment(c);verify_resources(c);g.exclusive_profile(c)
+    g.need(c["HostConfig"]["PidsLimit"]==p["old_pid_limit"] and boundary_hash(c)==p["old_boundary_sha256"],
+           "Stopped baseline boundary changed")
+    compose_check(p["old_tag"])
+    g.run("python3","security/firewall.py","--check")
+    return c
+
+@contextmanager
+def lock():
+    g.protected(g.ROOT,True,private=False);g.protected(g.ROOT/"security",True,private=False)
+    g.protected(g.APPROVALS,True)
+    fd=os.open(g.APPROVALS/"cutover.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+    try:
+        st=os.fstat(fd)
+        g.need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and not st.st_mode&0o077,"Unprotected cutover lock")
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        yield
+    finally:os.close(fd)
+
+def load(path,phase):
+    p=g.read_record(path);validate(p,phase);return p
+
+def staged_candidate(p, expected_id=None):
+    check_config(p,target=True);candidate(p)
+    c=g.container()
+    g.need(c["Image"]==p["new_image"] and c["Config"]["Image"]==p["new_tag"]
+           and (expected_id is None or c["Id"]==expected_id),"Staged candidate changed")
+    containment(c);verify_resources(c)
+    h=c["HostConfig"]
+    g.need(h["PidsLimit"]==256,"Wrong candidate PID limit")
+    if p["baseline"]=="absent":
+        g.need((h["Memory"],h["NanoCpus"],h["ShmSize"])==(1258291200,1250000000,268435456),
+               "Fresh container resource envelope differs from qualified configuration")
+    return c
+
+def failure(p,record):
+    phase="failure-stop-unverified"
+    try:
+        names,_,_=inventory()
+        if g.NAME not in names:phase="failure-stopped"
+        else:
+            c=g.container()
+            if owned(c) and c["Image"]==p["new_image"] and c["State"]["Running"]:
+                g.need(re.fullmatch(r"[0-9a-f]{64}",c["Id"]),"Invalid failure container identity")
+                g.run("docker","stop",c["Id"],timeout=90)
+                c=g.container()
+            if owned(c) and stopped(c):phase="failure-stopped"
+    except Exception:pass
+    try:g.advance_journal(record,phase)
+    except Exception:print("Journal update failed; preserve checkpoint and use independent recovery.")
+    print("Offline release failed; "+phase+". Keep ingress/scheduler quiesced; reviewed rollback required.")
+
+def stage(path):
+    with lock():
+        p=load(path,"stage");old=preflight(p);checkpoint(p)
+        target=render(p)
+        g.need(input("Type approved candidate image ID to stage STOPPED: ").strip()==p["new_image"],"Cancelled")
+        g.need(load(path,"stage")==p,"Stage approval changed")
+        old=preflight(p);checkpoint(p)
+        target=render(p)
+        expected=boundary_hash(old,256) if old is not None else None
+        record=g.begin_journal(p)
+        try:
+            record=g.advance_journal(dict(record,offline=True,baseline=p["baseline"],plan_identity=core_hash(p)),
+                                     "offline-maintenance-intent")
+            if old is not None:
+                g.need(stopped(g.container()),"Old container restarted")
+                g.exclusive_profile(old)
+                g.write_atomic(g.ROOT/"compose.yaml",target[0])
+                g.write_atomic(g.ROOT/"security/startup_guard.py",target[1])
+            check_config(p,target=True);compose_check(p["new_tag"])
+            record=g.advance_journal(record,"offline-pins-written")
+            # Both paths create stopped; the absent path does not force-adopt or delete resources.
+            args=("docker","compose","create","--no-build","--pull","never")
+            if old is not None:args+=("--force-recreate",)
+            g.run(*args,"browser",timeout=90)
+            c=staged_candidate(p)
+            g.need(stopped(c),"Candidate is not stopped")
+            g.need(expected is None or boundary_hash(c)==expected,"Non-PID boundary changed during stopped upgrade")
+            if p["baseline"]=="absent":g.run("python3","security/firewall.py","--apply")
+            g.run("python3","security/firewall.py","--check")
+            c=staged_candidate(p,c["Id"]);g.need(stopped(c),"Candidate restarted before approval")
+            g.need(expected is None or boundary_hash(c)==expected,"Staged boundary changed")
+            record=g.advance_journal(dict(record,candidate_id=c["Id"],staged_boundary_sha256=boundary_hash(c)),
+                                     "offline-staged-awaiting-activation")
+            print("STAGED STOPPED; independent activation review required.")
+            print("Protected staged boundary SHA-256: "+record["staged_boundary_sha256"])
+        except BaseException:
+            failure(p,record);raise
+
+def staged_record(p):
+    file=g.pending_path();g.protected(file)
+    g.need(file.stat().st_size<=16384,"Invalid journal size")
+    record=json.loads(file.read_text(),object_pairs_hook=g.unique_keys)
+    g.need(record.get("schema")==1 and record.get("offline") is True
+           and record.get("phase")=="offline-staged-awaiting-activation"
+           and record.get("plan_identity")==core_hash(p)
+           and record.get("staged_boundary_sha256")==p["target_boundary_sha256"],
+           "No matching independently reviewed staged transaction")
+    return record
+
+def activation_preflight(p):
+    record=staged_record(p);checkpoint(p)
+    c=staged_candidate(p,record["candidate_id"])
+    g.need(stopped(c) and boundary_hash(c)==p["target_boundary_sha256"],"Staged boundary or stopped state changed")
+    g.exclusive_profile(c)
+    compose_check(p["new_tag"])
+    g.run("python3","security/firewall.py","--check")
+    return record,c
+
+def activate(path):
+    with lock():
+        p=load(path,"activate");record,c=activation_preflight(p)
+        g.need(input("Type approved candidate image ID to ACTIVATE: ").strip()==p["new_image"],"Cancelled")
+        g.need(load(path,"activate")==p,"Activation approval changed")
+        record,c=activation_preflight(p)
+        try:
+            record=g.advance_journal(record,"offline-startup-intent")
+            # Start the already inspected ID, never compose up (which can recreate).
+            g.run("docker","start",c["Id"],timeout=90)
+            for _ in range(45):
+                try:
+                    if g.healthy() and g.container()["State"]["Health"]["Status"]=="healthy":break
+                except (OSError,ValueError,g.Stop):pass
+                time.sleep(2)
+            else:raise g.Stop("Candidate health timeout")
+            n=staged_candidate(p,c["Id"])
+            g.need(n["State"]["Running"] and boundary_hash(n)==p["target_boundary_sha256"],"Running boundary mismatch")
+            g.run("python3","security/firewall.py","--check")
+            g.advance_journal(record,"local-checks-passed-external-acceptance-pending")
+            print("LOCAL ACCEPTANCE ONLY; complete independent phone/MCP/TLS checks.")
+        except BaseException:
+            failure(p,record);raise
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode",choices=("test","accept","stage","activate"))
+    parser.add_argument("--plan",type=Path,required=True);a=parser.parse_args()
+    def interrupted(signum,frame):raise g.Stop("Interrupted; inspect durable journal")
+    signal.signal(signal.SIGTERM,interrupted);signal.signal(signal.SIGHUP,interrupted)
+    try:
+        g.need(os.geteuid()==0,"Run through authorized root administration")
+        if a.mode=="stage":stage(a.plan)
+        elif a.mode=="activate":activate(a.plan)
+        else:
+            p=load(a.plan,"draft");preflight(p)
+            if a.mode=="accept":
+                g.smoke_isolated(p["new_tag"],p["new_image"])
+                g.runtime_acceptance_isolated(p["new_tag"],p["new_image"])
+            print("Offline preflight/probe observations only; no approval.")
+    except (g.Stop,OSError,ValueError,KeyError,TypeError,KeyboardInterrupt) as exc:
+        print("STOP: "+(str(exc) if isinstance(exc,g.Stop) else type(exc).__name__))
+        raise SystemExit(2)
+
+if __name__=="__main__":main()
