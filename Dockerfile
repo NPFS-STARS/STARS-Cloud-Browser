@@ -16,6 +16,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # Xvfb is a local-only optional graphical display. No VNC or public debugging port.
 COPY security/debian-security-floors.txt scripts/check_debian_security_floors.py /tmp/stars-build/
 RUN apt-get update \
+    # Update existing base packages without removing packages or adding dependencies.\
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends \
        chromium ca-certificates fonts-liberation xvfb xauth \
        libzstd1 libpam-modules libpam-modules-bin libpam-runtime libpam0g zlib1g \
