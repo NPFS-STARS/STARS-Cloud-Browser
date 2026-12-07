@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from .browser import BrowserController
 from .transfers import MAX_FILE_BYTES
+from .request_limits import BoundedRequestBody
 from .security import check_configuration, issue_session, require_ui, require_mcp
 from .pairing import pairing, LIFETIME_SECONDS
 from .passkeys import router as passkey_router, set_recovery_cookie
@@ -238,6 +239,8 @@ async def lifespan(app: FastAPI):
 stream_gate = asyncio.Lock()
 
 app=FastAPI(title="STARS Cloud Browser",docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
+
+app.add_middleware(BoundedRequestBody)
 
 @app.middleware("http")
 async def perimeter(request: Request, call_next):
