@@ -77,7 +77,14 @@ jobs:
         run: |
           set -eu
           revision="$(git rev-parse HEAD)"
-          docker build --label "org.opencontainers.image.revision=$revision" --build-arg STARS_INSTALL_CHROME="$INSTALL_CHROME" -t stars-ai-first-test .
+          epoch="$(git show -s --format=%ct "$revision")"
+          docker buildx version
+          docker buildx build --no-cache --label "org.opencontainers.image.revision=$revision" \
+            --build-arg STARS_INSTALL_CHROME="$INSTALL_CHROME" --build-arg "SOURCE_DATE_EPOCH=$epoch" \
+            --output "type=docker,dest=$RUNNER_TEMP/stars-ai-first-test.tar,rewrite-timestamp=true" \
+            -t stars-ai-first-test .
+          docker load -i "$RUNNER_TEMP/stars-ai-first-test.tar"
+          rm "$RUNNER_TEMP/stars-ai-first-test.tar"
           docker image inspect --format '{{.Id}}' stars-ai-first-test > "$RUNNER_TEMP/accepted-image-id"
           docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges:true --entrypoint python stars-ai-first-test -m pip freeze > "$RUNNER_TEMP/accepted-python-packages"
           python3 scripts/check_dependency_lock.py --inventory "$RUNNER_TEMP/accepted-python-packages"
