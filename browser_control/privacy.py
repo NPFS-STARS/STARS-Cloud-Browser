@@ -18,7 +18,9 @@ class PrivacyLatch:
             with db() as conn:
                 conn.execute(f"CREATE TABLE IF NOT EXISTS {self.table} (id INTEGER PRIMARY KEY CHECK(id=1), active INTEGER NOT NULL CHECK(active IN (0,1)))")
                 row = conn.execute(f"SELECT active FROM {self.table} WHERE id=1").fetchone()
-                return row is not None and row[0] == 1
+                # Missing or invalid persisted state is not an authorization to resume AI.
+                # A fresh store requires the authenticated owner's explicit secure release.
+                return row is None or row[0] != 0
         except (OSError, sqlite3.Error, RuntimeError):
             self.failed = True
             log.error("Privacy state unavailable; AI access denied")
