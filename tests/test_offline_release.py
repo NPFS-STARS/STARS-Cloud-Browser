@@ -233,3 +233,34 @@ def test_interruption_during_stage_preserves_journal(monkeypatch,tmp_path):
     with pytest.raises(KeyboardInterrupt):o.stage(plan)
     assert json.loads(g.pending_path().read_text())["phase"]=="failure-stopped"
     assert not any(x[:2]==("docker","start") for x in calls)
+
+
+@pytest.mark.parametrize("baseline",["stopped","absent"])
+def test_draft_is_unapproved_exclusive_and_does_not_create(monkeypatch,tmp_path,baseline):
+    p,plan,current,calls,fault,extras,put=fixture(monkeypatch,tmp_path,baseline)
+    draft=plan.with_name("draft.json")
+    o.prepare_draft(draft,baseline,NT,NEW,"fixture")
+    d=json.loads(draft.read_text())
+    assert d["approved"] is False and d["activation_approved"] is False
+    assert d["baseline"]==baseline and d["new_image"]==NEW
+    assert d["target_compose_sha256"]==p["target_compose_sha256"]
+    assert d["target_guard_sha256"]==p["target_guard_sha256"]
+    assert set(d["gates"].values())=={"not_run"}
+    assert draft.stat().st_mode & 0o077==0
+    with pytest.raises(g.Stop,match="Existing draft"):o.prepare_draft(draft,baseline,NT,NEW,"fixture")
+    assert not g.pending_path().exists()
+    assert not any(x[:3]==("docker","compose","create") or x[:2]==("docker","start") for x in calls)
+
+def test_bad_checkpoint_bytes_rejected(monkeypatch,tmp_path):
+    p,plan,current,calls,fault,extras,put=fixture(monkeypatch,tmp_path,"stopped")
+    put(g.ROOT/"backups/fixture/auth-backup","altered")
+    with pytest.raises(g.Stop):o.stage(plan)
+    assert not g.pending_path().exists()
+
+def test_activation_start_failure_does_not_clear_journal(monkeypatch,tmp_path):
+    p,plan,current,calls,fault,extras,put=fixture(monkeypatch,tmp_path,"absent")
+    o.stage(plan);a=approval(p,plan,put)
+    fault.update(command=("docker","start"),once=True)
+    with pytest.raises(g.Stop,match="injected"):o.activate(a)
+    assert o.stopped(current["c"])
+    assert json.loads(g.pending_path().read_text())["phase"]=="failure-stopped"
