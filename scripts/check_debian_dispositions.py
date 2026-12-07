@@ -85,6 +85,11 @@ def evaluate(queue, reviews, now):
         raise ValueError('Stale or unrecognized decision ID')
     pending = []
     for record in queue['records']:
+        record['review_status'] = 'pending'
+        record['applicability'] = 'not_assessed'
+        record['mitigation_status'] = 'not_assessed'
+        record.pop('applicability_evidence', None)
+        record.pop('mitigation_evidence', None)
         decision = indexed.get(record['id'], {})
         allowed = ('coverage_verified',) if record['suite'] == 'D' else ('not_affected', 'accepted_residual_risk')
         required = ('reviewer', 'rationale', 'evidence', 'expires_at', 'applicability_evidence', 'mitigation_evidence')
