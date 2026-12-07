@@ -141,7 +141,26 @@ class BrowserController:
         await asyncio.wait_for(asyncio.to_thread(validate_target, url), timeout=5)
         async with self.lock:
             page = self._page()
-            await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            # A navigation that becomes an attachment is reported by Playwright
+            # as an exception. Only an actual observed download event permits
+            # treating that exact error as an accepted download, not a page load.
+            from playwright.async_api import Error as PlaywrightError
+            started = asyncio.Event()
+            def download_started(_download):
+                started.set()
+            page.on("download", download_started)
+            try:
+                await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            except PlaywrightError as exc:
+                if "Page.goto: Download is starting" not in str(exc):
+                    raise
+                try:
+                    await asyncio.wait_for(started.wait(), timeout=1)
+                except asyncio.TimeoutError:
+                    raise exc from None
+                return {"url":page.url,"title":await page.title(),"download_started":True}
+            finally:
+                page.remove_listener("download", download_started)
             return {"url":page.url,"title":await page.title()}
 
     async def snapshot(self) -> str:
@@ -202,9 +221,22 @@ class BrowserController:
                   parts.unshift(tag+':nth-of-type('+nth+')');
                   if(tag==='body') break;
                 }
+                const textOnly = node => {
+                  if (!node) return '';
+                  const clone = node.cloneNode(true);
+                  if (clone.matches('input,textarea,select,option,[contenteditable]')) return '';
+                  clone.querySelectorAll('input,textarea,select,option,[contenteditable],script,style')
+                    .forEach(child => child.remove());
+                  return (clone.textContent || '').trim();
+                };
+                const referenced = (el.getAttribute('aria-labelledby') || '').split(/\\s+/)
+                  .slice(0,8).map(id => textOnly(document.getElementById(id))).join(' ').trim();
+                const associated = Array.from(el.labels || []).slice(0,8)
+                  .map(textOnly).join(' ').trim();
                 return {tag:el.tagName.toLowerCase(), role:(el.getAttribute('role')||'').slice(0,32),
-                  label:(el.getAttribute('aria-label')||el.getAttribute('placeholder')||
-                    el.innerText||el.getAttribute('alt')||'').trim().slice(0,100),
+                  label:(referenced||el.getAttribute('aria-label')||associated||
+                    el.getAttribute('placeholder')||textOnly(el)||el.getAttribute('alt')||'')
+                    .trim().replace(/\\s+/g,' ').slice(0,100),
                   selector:parts.join(' > ').slice(0,360)};
               });
             }""")

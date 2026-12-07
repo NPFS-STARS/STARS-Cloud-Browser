@@ -27,6 +27,14 @@ async def main():
         page = controller._page()
         await page.set_content('<title>Handoff test</title><button id="button" onclick="this.textContent=\'Human clicked\'">Initial</button>')
         assert "Initial" in await tool("browser_snapshot").fn()
+        # Real DOM labels, without exposing current or default input contents.
+        await page.set_content('<title>Handoff test</title><label>Customer name<input value="SECRET_TEST"></label>'
+                               '<span id="desc">Comments</span><textarea aria-labelledby="desc">PRIVATE_TEST</textarea>'
+                               '<button id="button" onclick="this.textContent=\'Human clicked\'">Initial</button>')
+        elements=await controller.elements()
+        assert any(e["label"]=="Customer name" for e in elements)
+        assert any(e["label"]=="Comments" for e in elements)
+        assert not any("SECRET_TEST" in e["label"] or "PRIVATE_TEST" in e["label"] for e in elements)
         initial = await tool("browser_status").fn()
         assert (await tool("browser_request_human").fn())["ai_paused"]
         for name in ("browser_snapshot", "browser_screenshot", "browser_status", "browser_files"):
