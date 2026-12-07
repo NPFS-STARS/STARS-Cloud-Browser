@@ -15,11 +15,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # Install ONLY distro Chromium and required CA/fonts; Debian supplies native libs.
 # Xvfb is a local-only optional graphical display. No VNC or public debugging port.
 COPY security/debian-security-floors.txt scripts/check_debian_security_floors.py /tmp/stars-build/
+# Update installed base packages, and prefer Debian's non-systemd session bus.
 RUN apt-get update \
-    # Update existing base packages without removing packages or adding dependencies.\
-    && apt-get upgrade -y --no-install-recommends \
-    && apt-get install -y --no-install-recommends \
-       chromium ca-certificates fonts-liberation xvfb xauth \
+    && apt-get upgrade -y --no-remove --no-install-recommends \
+    && apt-get install -y --no-remove --no-install-recommends \
+       chromium ca-certificates fonts-liberation xvfb xauth dbus-x11 \
        libzstd1 libpam-modules libpam-modules-bin libpam-runtime libpam0g zlib1g \
        libssl3t64 openssl openssl-provider-legacy login.defs passwd \
     && dpkg-query -W > /tmp/stars-build/debian-inventory.txt \
