@@ -12,7 +12,9 @@ from browser_control.security import UnsafeURL
 def state(tmp_path, monkeypatch):
     tmp_path.chmod(0o700)
     monkeypatch.setenv("STARS_BROWSER_PASSKEY_DB", str(tmp_path/"credentials.sqlite3"))
-    return PrivacyLatch()
+    state = PrivacyLatch()
+    state.set(False)  # Fixture represents an explicitly released session.
+    return state
 
 @pytest.mark.asyncio
 async def test_privacy_drains_reads_and_survives_restart(state):
