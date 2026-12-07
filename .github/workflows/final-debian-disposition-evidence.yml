@@ -1,0 +1,67 @@
+name: Final Debian disposition evidence
+on:
+  pull_request:
+    paths:
+      - '.github/debian_disposition_evidence.py'
+      - '.github/workflows/final-debian-disposition-evidence.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Retrieve exact already-qualified candidate audit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p audit evidence
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16047837687" > evidence/artifact-origin.json
+          python3 - <<'PY'
+          import json
+          a=json.load(open("evidence/artifact-origin.json"))
+          assert a["id"]==16047837687 and a["workflow_run"]["id"]==47793699043
+          assert a["digest"]=="sha256:e506b891c6493c75bf98dde52731f30c8deb13895eed1609505aa460472e041c"
+          assert not a["expired"]
+          PY
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16047837687/zip" > "$RUNNER_TEMP/exact-audit.zip"
+          echo "e506b891c6493c75bf98dde52731f30c8deb13895eed1609505aa460472e041c  $RUNNER_TEMP/exact-audit.zip" | sha256sum -c -
+          python3 - <<'PY'
+          import os,zipfile
+          from pathlib import Path
+          required={"debian-disposition-queue.json","debian-source-map.tsv","debian-packages.txt","debian-summary.json","debian-tracker.sha256","image-inspect.json"}
+          with zipfile.ZipFile(Path(os.environ["RUNNER_TEMP"])/"exact-audit.zip") as z:
+              assert required <= set(z.namelist())
+              for n in required:
+                  assert z.getinfo(n).file_size < 32*1024**2
+                  Path("audit",n).write_bytes(z.read(n))
+          PY
+      - name: Read current signed Debian repository and stable support metadata
+        run: |
+          set -euo pipefail
+          docker run --rm --security-opt no-new-privileges:true --memory 1200m --pids-limit 256 \
+            --mount "type=bind,src=$PWD/audit,dst=/input,readonly" \
+            --mount "type=bind,src=$PWD/.github/debian_disposition_evidence.py,dst=/review.py,readonly" \
+            --entrypoint sh python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 -ec '
+              apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=3 -o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false update >&2
+              cd /tmp
+              apt-get -o APT::Get::AllowUnauthenticated=false download debian-security-support >&2
+              dpkg-deb -x debian-security-support_*.deb /tmp/support
+              python /review.py apt
+            ' > evidence/signed-repository-metadata.json
+      - name: Reconcile all 366 records against fresh vendor evidence
+        run: python3 .github/debian_disposition_evidence.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: final-debian-disposition-evidence
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
