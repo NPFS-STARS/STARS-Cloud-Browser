@@ -81,6 +81,8 @@ jobs:
           docker image inspect --format '{{.Id}}' stars-ai-first-test > "$RUNNER_TEMP/accepted-image-id"
           docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges:true --entrypoint python stars-ai-first-test -m pip freeze > "$RUNNER_TEMP/accepted-python-packages"
           python3 scripts/check_dependency_lock.py --inventory "$RUNNER_TEMP/accepted-python-packages"
+          docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges:true --entrypoint dpkg-query stars-ai-first-test -W > "$RUNNER_TEMP/accepted-debian-packages"
+          python3 scripts/check_minimal_packages.py "$RUNNER_TEMP/accepted-debian-packages"
           docker run --rm --network none --read-only --init \
             --user 10001:10001 --cap-drop ALL \
             --security-opt no-new-privileges:true \
