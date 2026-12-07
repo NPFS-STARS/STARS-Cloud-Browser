@@ -8,7 +8,10 @@ from browser_control.privacy import PrivacyLatch
 def latches(tmp_path, monkeypatch):
     tmp_path.chmod(0o700)
     monkeypatch.setenv("STARS_BROWSER_PASSKEY_DB", str(tmp_path/"credentials.sqlite3"))
-    return PrivacyLatch(), PrivacyLatch("intervention_mode")
+    states = PrivacyLatch(), PrivacyLatch("intervention_mode")
+    for state in states:
+        state.set(False)  # Explicitly released synthetic session.
+    return states
 
 @pytest.mark.asyncio
 async def test_request_pauses_until_explicit_owner_release(latches):
