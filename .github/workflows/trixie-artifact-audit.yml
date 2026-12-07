@@ -11,15 +11,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      REVISION: fe39175430f350d9029d5094bab8923169ecdd01
-      CANDIDATE_RUN: '47754226286'
-      CANDIDATE_ARTIFACT: '16031796988'
-      ARTIFACT_SHA256: 2d7c4bed290fbaec7c0728c8363fb1a2e25ac6662a808f615e80d42e936d6459
-      IMAGE_ID: sha256:638e26f64354c4dcc741883fbb94c8658a19cf604da62cf0855b669afed90625
+      REVISION: 6fc17d0c776ecf678f0431adb95f44d9cbf53394
+      CANDIDATE_RUN: '47769447632'
+      CANDIDATE_ARTIFACT: '16037517761'
+      ARTIFACT_SHA256: 01a1ff391dd32f84be368ec2462c73c7e1c0f5e20cc84936dfb5a40cbb7b3cba
+      IMAGE_ID: sha256:634ae757fecbe33e79fe9e76fffddac910db38daa1fe7bb0925f21ed0692d6aa
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: fe39175430f350d9029d5094bab8923169ecdd01
+          ref: 6fc17d0c776ecf678f0431adb95f44d9cbf53394
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
