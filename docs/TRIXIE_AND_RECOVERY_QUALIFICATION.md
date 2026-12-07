@@ -64,13 +64,19 @@ unconfined profile, global namespace change or sandbox disablement is a
 candidate fix.
 
 Reference VPS Ubuntu 26.04.1 / Docker 29.1.3 previously passed isolated
-runtime acceptance; this does not establish independent recovery. The
-separate Home Ubuntu recovery VM is running and reports heartbeat, but
-key-value integration reports no contact, its NIC is disconnected, and the
-verified installer ISO remains attached. Installed OS and guest runtime
-are not verified. Owner-attended installation and an authorized independent
-application-level restore remain required. Do not bypass console authorization
-or treat file-level restoration, heartbeat, or CI tests as application recovery.
+runtime acceptance; this does not establish independent recovery. The original Home recovery VM was retained with its checkpoint. A separate
+Ubuntu 26.04.1 LTS recovery guest was installed and operator-verified over
+key-only SSH. Docker 29.1.3, Compose 2.40.3, 2 GiB swap and a static private
+address survived guest reboot. No host-wide confinement change was needed.
+On source revision 2e98504705a5f385c98689cbb8eeacefdb51b3f2, both locally
+built Bookworm browser engines passed offline graphical handoff and service
+restart probes on the Ubuntu host, with native sandbox and existing seccomp
+retained. Chromium image ID was
+sha256:142b0ee4c07b92812e3e7f3238e1ad146f99ffb9ed11c9031dd1009bc9c2817d.
+Chrome's full image ID was not captured. Evidence is owner-supplied terminal
+output, not an assistant-controlled host attestation. This is not acceptance
+of the later hash-pinned or Trixie artifact, production state restoration,
+external network containment, or a complete host-policy audit.
 
 References:
 - https://www.debian.org/News/2026/20260712
@@ -85,3 +91,27 @@ References:
 No production change, host-policy deployment, recovery acceptance or security
 clearance follows from this evaluation. Rollback: abandon the trial branch
 and retain the pinned Bookworm artifact and matching recovery checkpoint.
+
+## Follow-up evidence — 2026-12-06
+
+- PR #15 merged after functional CI (47708247462) and paired clean-build
+  comparison (47708247479) passed. PR #16 retargeted to main and remains a
+  draft. Its functional CI (47708269771) and paired comparison (47708269691)
+  passed at revision 04c513d242d9190e3837be2a9f64c1b333467534. Both comparisons
+  reported equal source revision, inventories, config, rootfs diff IDs and
+  image ID. These are same-revision comparisons, not a guarantee about
+  mutable future repositories or cross-revision identity.
+- Independent audit 47708269609 inspected the artifact from revision
+  48b3c5e61c69e42d64e9a6073ade3ea418b41559: 174 Debian source/version pairs,
+  312 unresolved or unclassified advisory pairs, 39 Python packages and zero
+  OSV advisory matches. The audit marked release_eligible=false. Its revision
+  predates the current candidate; inspect the new exact artifact and dispose
+  of remaining findings before promotion. Zero OSV matches is not proof of
+  absence of vulnerabilities.
+- The default enforcing host policy worked for the tested Bookworm browsers;
+  no custom profile or exception was applied. Keep the named profile overlay
+  optional and unqualified; do not load or use it without independent review.
+- Remaining gates: exact post-merge artifact and recovery-host qualification,
+  installed package audit/risk disposition, real protected state restoration,
+  network containment, and separately authorized production cutover. Preserve
+  the prior artifact and matching checkpoint. No production change follows.
