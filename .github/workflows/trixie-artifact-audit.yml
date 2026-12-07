@@ -11,15 +11,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      REVISION: 04e011bf1fa3fe402d81f5ca3c3aa95df947e807
-      CANDIDATE_RUN: '47744875188'
-      CANDIDATE_ARTIFACT: '16027996483'
-      ARTIFACT_SHA256: 44785573544c4d1a9b054272f0ec40cf1ff22042f1729294b0b0203bdeda1588
-      IMAGE_ID: sha256:0e0b2783e758895187570dec72cffc2b53a39a27bf361bc7d428653e649bdb5b
+      REVISION: 15a2976d4aef861d8b5dd9afe8a927d7c83f6963
+      CANDIDATE_RUN: '47745490596'
+      CANDIDATE_ARTIFACT: '16027956452'
+      ARTIFACT_SHA256: 788d36d5aa880148212ac17528f0998cbe449912f6871601466988a989eddb97
+      IMAGE_ID: sha256:a20e6dff412f4ab9c43218d3b43519c17c461197f2ed8362167cf2ae9009e823
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 04e011bf1fa3fe402d81f5ca3c3aa95df947e807
+          ref: 15a2976d4aef861d8b5dd9afe8a927d7c83f6963
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: db4e72ea1b2defde37112da3fcd15f55789708f5
+          path: disposition-tools
           persist-credentials: false
       - name: Verify exact artifact origin and content
         env:
@@ -75,6 +80,7 @@ jobs:
               sources.add((source, source_version))
           findings = []
           missing = []
+          missing_release = []
           for package, version in sorted(sources):
               if package not in tracker:
                   missing.append([package, version])
@@ -82,6 +88,7 @@ jobs:
               for cve, advisory in tracker[package].items():
                   release = advisory.get("releases", {}).get("trixie")
                   if not release:
+                      missing_release.append({"source": package, "installed": version, "advisory": cve})
                       continue
                   status = release.get("status", "unknown")
                   fixed = release.get("fixed_version")
@@ -89,10 +96,12 @@ jobs:
                       continue
                   findings.append({"source": package, "installed": version, "advisory": cve, "status": status, "fixed_version": fixed, "urgency": release.get("urgency"), "nodsa": release.get("nodsa"), "nodsa_reason": release.get("nodsa_reason")})
           Path("audit/debian-findings.json").write_text(json.dumps(findings, indent=2))
-          summary = {"checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(), "source_version_pairs": len(sources), "unresolved_or_unclassified_pairs": len(findings), "by_status": dict(collections.Counter(r["status"] for r in findings)), "by_urgency": dict(collections.Counter(str(r["urgency"]) for r in findings)), "source_pairs_without_tracker_record": missing, "release_eligible": False}
+          summary = {"checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(), "source_version_pairs": len(sources), "unresolved_or_unclassified_pairs": len(findings), "by_status": dict(collections.Counter(r["status"] for r in findings)), "by_urgency": dict(collections.Counter(str(r["urgency"]) for r in findings)), "source_pairs_without_tracker_record": missing, "advisories_without_release_record": missing_release, "release_eligible": False}
           Path("audit/debian-summary.json").write_text(json.dumps(summary, indent=2))
           print(json.dumps(summary, indent=2))
           PY
+      - name: Generate disposition queue without granting release clearance
+        run: python3 disposition-tools/scripts/check_debian_dispositions.py audit --output audit/debian-disposition-queue.json
       - name: Review installed Python versions against OSV
         run: |
           python3 - <<'PY'
