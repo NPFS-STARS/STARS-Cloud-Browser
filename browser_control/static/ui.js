@@ -61,9 +61,10 @@ async function execute(op, args = {}) {
       addressDirty = false;
     }
     await refresh();
-    if (result.resource_warning) showStatus(result.resource_warning);
+    if (epoch === viewerEpoch && result.resource_warning) showStatus(result.resource_warning);
+    return epoch === viewerEpoch;
   }
-  catch (err) { showStatus(`Error: ${err.message}`); }
+  catch (err) { if (epoch === viewerEpoch) showStatus(`Error: ${err.message}`); return false; }
   finally { commandBusy = false; }
 }
 function clearViewerContent() {
@@ -99,6 +100,14 @@ async function refresh() {
     reconnectFailures=0;
     document.documentElement.dataset.connection = 'online';
     $('connectionBadge').textContent = 'Connected';
+    const privacyChanged = privacyActive !== (data.privacy_active === true) ||
+      secureActive !== (data.secure_active === true) || (manualOwned && data.manual_owned !== true);
+    if (privacyChanged) {
+      viewerEpoch += 1;
+      previewAllowed = false;
+      clearViewerContent();
+      stopPreview();
+    }
     privacyActive = data.privacy_active === true;
     secureActive = data.secure_active === true;
     if (privacyActive && !data.manual_owned) {
@@ -167,7 +176,7 @@ async function refresh() {
     } catch (_) {
       if (epoch===viewerEpoch) $('connectionBadge').textContent='Disconnected';
     }
-    showStatus('Connection unavailable; retrying status only. No actions replayed.');
+    if (epoch === viewerEpoch) showStatus('Connection unavailable; retrying status only. No actions replayed.');
   }
   finally {
     clearTimeout(timeout);
@@ -201,9 +210,10 @@ async function navigateAddress(address) {
     $('url').value = result.url === 'about:blank' ? '' : result.url;
     addressDirty = false;
     await refresh();
+    if (epoch !== viewerEpoch) return;
     if (result.download_started) {
       await listFiles();
-      showStatus('Download started · see File transfers');
+      if (epoch === viewerEpoch) showStatus('Download started · see File transfers');
     } else if (Number.isInteger(result.http_status) && result.http_status>=400) {
       showStatus('Website returned HTTP '+result.http_status);
     }
@@ -226,9 +236,11 @@ $('renameTab').addEventListener('click', () => {
 });
 $('send').addEventListener('click', async () => {
   const text = $('typing').value;
-  if (!text) return;
-  try { await command('type', {text}); $('typing').value = ''; await refresh(); }
-  catch (err) { showStatus(err.message); }
+  if (!text || commandBusy || navigating || manualBusy) return;
+  const epoch = viewerEpoch;
+  if (await execute('type', {text}) && epoch === viewerEpoch && $('typing').value === text) {
+    $('typing').value = '';
+  }
 });
 bind('enter','press', () => ({ key:'Enter' }));
 bind('tab','press', () => ({ key:'Tab' }));

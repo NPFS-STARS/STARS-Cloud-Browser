@@ -54,6 +54,8 @@ class TransferStore:
         self.records: dict[str, Record] = {}
         self.lock = asyncio.Lock()
         self.tasks: set[asyncio.Task] = set()
+        self.accepting = True
+        self.close_lock = asyncio.Lock()
 
     def _ensure_root(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -71,6 +73,8 @@ class TransferStore:
                 del self.records[key]
 
     def _new(self, name: str, direction: str, state: str = 'ready') -> Record:
+        if not self.accepting:
+            raise ValueError('Transfer staging is closed')
         self._ensure_root()
         self._purge()
         if len(self.records) >= MAX_FILES:
@@ -205,6 +209,8 @@ class TransferStore:
             await asyncio.wait_for(download.save_as(str(rec.path)), timeout=DOWNLOAD_TIMEOUT)
             size = rec.path.stat().st_size
             async with self.lock:
+                if not self.accepting:
+                    raise ValueError('Transfer staging is closed')
                 self._reserve(size)
                 with rec.path.open('rb') as f:
                     rec.sha256 = hashlib.file_digest(f,'sha256').hexdigest()
@@ -225,6 +231,9 @@ class TransferStore:
                     pass
 
     def observe_download(self, download: Any) -> None:
+        # A retired store never accepts late callbacks from an old page.
+        if not self.accepting:
+            return
         task = asyncio.create_task(self.add_download(download))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
@@ -273,12 +282,18 @@ class TransferStore:
             rec.path.unlink(missing_ok=True)
             del self.records[ident]
 
+    def quiesce(self) -> None:
+        self.accepting = False
+
     async def close(self) -> None:
-        for task in list(self.tasks):
-            task.cancel()
-        if self.tasks:
-            await asyncio.gather(*self.tasks, return_exceptions=True)
-        async with self.lock:
-            for rec in self.records.values():
-                rec.path.unlink(missing_ok=True)
-            self.records.clear()
+        self.quiesce()
+        async with self.close_lock:
+            pending = tuple(self.tasks)
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            async with self.lock:
+                for rec in self.records.values():
+                    rec.path.unlink(missing_ok=True)
+                self.records.clear()
