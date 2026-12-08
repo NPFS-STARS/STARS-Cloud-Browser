@@ -41,3 +41,11 @@ def test_no_fixed_secret_in_image():
     docker = (ROOT / 'Dockerfile').read_text()
     assert 'STARS_BROWSER_UI_SECRET=' not in docker
     assert 'STARS_BROWSER_MCP_TOKEN=' not in docker
+
+
+def test_graceful_shutdown_template_matches_service_budget():
+    c=(ROOT/"compose.yaml").read_text()
+    assert "stop_grace_period: 55s" in c
+    s=(ROOT/"browser_control/entrypoint.py").read_text()
+    assert "timeout_graceful_shutdown=20" in s
+    assert "server.should_exit=True" in s

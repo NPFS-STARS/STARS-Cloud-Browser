@@ -173,9 +173,15 @@ class BrowserController:
         async with self.lock:
             if self.context_closed or self._scrubbing:
                 return
-            for page in list(self.context.pages)[5:]:
+            deadline=time.monotonic()+10
+            while len(self.context.pages)>5:
+                remaining=deadline-time.monotonic()
+                if remaining<=0:
+                    self.context_closed=True
+                    return
+                page=self.context.pages[5]
                 try:
-                    await asyncio.wait_for(page.close(run_before_unload=False),timeout=3)
+                    await asyncio.wait_for(page.close(run_before_unload=False),timeout=min(3,remaining))
                 except Exception:
                     self.context_closed=True
                     return
@@ -211,7 +217,11 @@ class BrowserController:
             await route.abort("blockedbyclient")
 
     def _page(self) -> Any:
+        if self.context_closed:
+            raise RuntimeError("Browser unavailable; owner review or recovery required")
         pages = self.context.pages
+        if len(pages)>5:
+            raise RuntimeError("Browser tab limit temporarily exceeded")
         if not pages:
             raise RuntimeError("No browser tabs remain")
         self.selected = min(self.selected, len(pages) - 1)

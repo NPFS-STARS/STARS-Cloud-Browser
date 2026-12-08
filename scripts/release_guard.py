@@ -350,20 +350,31 @@ def need(condition, label):
         raise RuntimeError(label)
 
 def start():
-    return subprocess.Popen([sys.executable,"-m","browser_control.entrypoint"],
-                            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
-                            start_new_session=True)
+    import tempfile
+    log=tempfile.TemporaryFile(mode="w+b",dir="/tmp")
+    proc=subprocess.Popen([sys.executable,"-m","browser_control.entrypoint"],
+                          stdout=log,stderr=log,start_new_session=True)
+    proc.shutdown_log=log
+    return proc
 
 def stop(proc):
+    forced=False
     if proc.poll() is None:
         proc.terminate()
-        try: proc.wait(timeout=20)
+        try: proc.wait(timeout=55)
         except subprocess.TimeoutExpired:
+            forced=True
             os.killpg(proc.pid,signal.SIGKILL)
             proc.wait(timeout=5)
-    # Xvfb's wrapper can exit while children are still alive.
-    try: os.killpg(proc.pid,signal.SIGTERM)
-    except ProcessLookupError: pass
+    log=proc.shutdown_log
+    try:
+        log.seek(max(0,log.seek(0,2)-65536))
+        tail=log.read(65536)
+        need(not forced and proc.returncode in (0,-signal.SIGTERM) and
+             b"Application shutdown complete" in tail,"graceful service shutdown not verified")
+        print("STARS_GRACEFUL_STOP_OK",flush=True)
+    finally:
+        log.close()
     # Prove the old listener is gone before accepting a new process.
     for _ in range(50):
         with socket.socket() as sock:
