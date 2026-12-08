@@ -30,7 +30,8 @@ def guarded_tick(root=ROOT):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return False
-        if os.path.lexists(approvals / "cutover.pending.json"):
+        if any(os.path.lexists(approvals / name) for name in
+               ("cutover.pending.json", "successor-startup.hold.json")):
             return False
         # This wrapper is only installed/enabled after independent release
         # acceptance, not automatically by transaction closeout.

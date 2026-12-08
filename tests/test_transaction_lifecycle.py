@@ -48,3 +48,17 @@ def test_scheduler_refuses_unprotected_approval_directory(monkeypatch,tmp_path):
     monkeypatch.setattr(s,"root_owned",lambda info:info.st_uid==os.geteuid())
     with pytest.raises(RuntimeError,match="Unprotected startup directory"):
         s.guarded_tick(root)
+
+
+def test_retirement_retains_startup_hold_and_no_successor_approval(monkeypatch,tmp_path):
+    from test_transaction_integrity import setup_finalization
+    ap,fp,current,observed,final,put=setup_finalization(monkeypatch,tmp_path)
+    assert t.finalize(ap,fp)
+    archive,auth,hold=t.finalization_paths(observed["journal_sha256"])
+    assert not g.pending_path().exists()
+    assert not current["c"]["State"]["Running"]
+    assert json.loads(auth.read_bytes())["successor_approved"] is False
+    assert json.loads(hold.read_bytes())["successor_approved"] is False
+    monkeypatch.setattr(s,"root_owned",lambda info:info.st_uid==os.geteuid())
+    monkeypatch.setattr(s.subprocess,"run",lambda *a,**kw:pytest.fail("Startup must remain held"))
+    assert s.guarded_tick(g.ROOT) is False

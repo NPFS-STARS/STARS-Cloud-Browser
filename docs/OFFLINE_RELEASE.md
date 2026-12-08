@@ -125,8 +125,8 @@ It publishes the exact original journal bytes and the disposition as an
 exclusive, durable historical receipt. It records external acceptance as
 unverified; it never marks the successor approved. A conflict stops; an
 identical repeated receipt does not replace history. The pending journal remains
-the authoritative gate. This is the evidence-preservation portion of closeout,
-not authorization to retire a journal or start a browser.
+the authoritative gate until a separate finalization approval is reviewed.
+Recording alone does not authorize retirement or startup.
 
 For automatic recovery after completed acceptance, migrate the existing
 scheduler to the independently reviewed `security/scheduled_startup.py`
@@ -141,3 +141,30 @@ Qualification adds integrity tests to Suite A, interruption and duplicate
 receipt tests to Suite B, and successor-gate and scheduled-startup tests to
 Suite C. Fixtures do not touch production. Separate administrative closeout and
 new release approval remain necessary.
+
+
+### Separately authorized finalization
+
+The new `finalize` mode accepts the historical activation plan and a separate
+root-protected finalization review. The review must bind the exact history
+receipt digest, observation fingerprint and journal digest, identify the
+independent reviewer and recovery/ingress/scheduler evidence, expire within
+24 hours, explicitly retain unverified external acceptance and deny successor
+approval. The scheduler must be disabled and ingress quiesced. The helper
+rechecks the original historical configuration, stopped container, boundary,
+checkpoint and rollback image before and after interactive confirmation.
+
+The transaction lock serializes publication. A durable successor startup hold
+and exclusive retirement authorization are written first. The exact original
+journal is archived under a digest-specific name and the directory synced
+before retiring the pending directory entry. Interrupted operations keep the
+pending record or its byte-exact archive; identical retries never replace
+history. Finalization changes no application data or live service state.
+A conflicting archive, changed journal or another pending transaction stops.
+
+A subsequent deployment requires a new independently approved plan, all
+existing release gates and separate activation. The startup hold remains
+until independently accepted successor closeout and reviewed scheduler
+enablement; finalization does not release it. This release adds no automatic
+hold removal or production activation. Qualification uses synthetic protected
+fixtures, not the live journal.

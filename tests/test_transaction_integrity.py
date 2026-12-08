@@ -65,3 +65,50 @@ def test_expired_review_refused(monkeypatch,tmp_path):
     put(rp,json.dumps(review))
     with pytest.raises(g.Stop,match="expired"):
         t.record_disposition(ap,rp)
+
+
+def setup_finalization(monkeypatch,tmp_path):
+    ap,rp,current,observed,review,put=setup_history(monkeypatch,tmp_path)
+    assert t.record_disposition(ap,rp)
+    final={**review,"direction":"retire-interrupted-transaction",
+           "journal_sha256":observed["journal_sha256"],
+           "history_sha256":g.digest(t.receipt_path(observed)),
+           "external_acceptance":"unverified","successor_approved":False,
+           "scheduler_state":"disabled","ingress_state":"quiesced"}
+    fp=put(ap.with_name("finalize.json"),json.dumps(final))
+    return ap,fp,current,observed,final,put
+
+
+@pytest.mark.parametrize("change",[
+    {"approved":False},{"direction":"record-interrupted-disposition"},
+    {"history_sha256":"0"*64},{"external_acceptance":"passed"},
+    {"successor_approved":True},{"scheduler_state":"enabled"},
+    {"ingress_state":"published"},{"recovery_evidence_ref":""},
+])
+def test_finalization_refuses_wrong_authorization(monkeypatch,tmp_path,change):
+    ap,fp,current,observed,final,put=setup_finalization(monkeypatch,tmp_path)
+    put(fp,json.dumps({**final,**change}))
+    with pytest.raises(g.Stop):
+        t.finalize(ap,fp)
+    assert g.pending_path().exists()
+
+
+@pytest.mark.parametrize("drift",["boundary","configuration","checkpoint","journal","receipt","expired"])
+def test_finalization_refuses_drift(monkeypatch,tmp_path,drift):
+    ap,fp,current,observed,final,put=setup_finalization(monkeypatch,tmp_path)
+    if drift=="boundary":
+        current["c"]["Config"]["Env"].append("changed=1")
+    elif drift=="configuration":
+        put(g.ROOT/"compose.yaml","changed")
+    elif drift=="checkpoint":
+        put(g.ROOT/"backups/fixture/release-checkpoint.json","changed")
+    elif drift=="journal":
+        j=json.loads(g.pending_path().read_text());j["phase"]="failure-stopped";put(g.pending_path(),json.dumps(j))
+    elif drift=="receipt":
+        h=t.receipt_path(observed);put(h,h.read_text()+" ")
+    else:
+        final["expires_at"]=(dt.datetime.now(dt.timezone.utc)-dt.timedelta(seconds=1)).isoformat()
+        put(fp,json.dumps(final))
+    with pytest.raises(g.Stop):
+        t.finalize(ap,fp)
+    assert g.pending_path().exists()

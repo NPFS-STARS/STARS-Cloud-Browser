@@ -56,3 +56,62 @@ def test_conflicting_receipt_never_overwritten(monkeypatch,tmp_path):
     with pytest.raises(g.Stop,match="Conflicting"):
         t.record_disposition(ap,rp)
     assert path.read_text()=="different history"
+
+
+def test_finalization_preserves_exact_archive_and_is_idempotent(monkeypatch,tmp_path):
+    from test_transaction_integrity import setup_finalization
+    ap,fp,current,observed,final,put=setup_finalization(monkeypatch,tmp_path)
+    raw=g.pending_path().read_bytes()
+    archive,auth,hold=t.finalization_paths(observed["journal_sha256"])
+    assert t.finalize(ap,fp) is True
+    assert not g.pending_path().exists()
+    assert archive.read_bytes()==raw
+    assert hold.exists() and auth.exists()
+    before={p:p.read_bytes() for p in (archive,auth,hold,t.receipt_path(observed))}
+    assert t.finalize(ap,fp) is False
+    assert all(p.read_bytes()==data for p,data in before.items())
+    put(g.pending_path(),json.dumps({"schema":1,"phase":"new-transaction"}))
+    with pytest.raises(g.Stop):
+        t.finalize(ap,fp)
+    assert json.loads(g.pending_path().read_bytes())["phase"]=="new-transaction"
+
+
+@pytest.mark.parametrize("point",["before_archive","before_retire","after_retire"])
+def test_interrupted_finalization_can_resume(monkeypatch,tmp_path,point):
+    from test_transaction_integrity import setup_finalization
+    ap,fp,current,observed,final,put=setup_finalization(monkeypatch,tmp_path)
+    raw=g.pending_path().read_bytes()
+    archive,auth,hold=t.finalization_paths(observed["journal_sha256"])
+    original_link=t.os.link
+    original_unlink=t.Path.unlink
+    def link(src,dst,*args,**kwargs):
+        if point=="before_archive" and dst==archive:
+            raise KeyboardInterrupt
+        return original_link(src,dst,*args,**kwargs)
+    def unlink(path,*args,**kwargs):
+        if path==g.pending_path() and point=="before_retire":
+            raise KeyboardInterrupt
+        result=original_unlink(path,*args,**kwargs)
+        if path==g.pending_path() and point=="after_retire":
+            raise KeyboardInterrupt
+        return result
+    monkeypatch.setattr(t.os,"link",link)
+    monkeypatch.setattr(t.Path,"unlink",unlink)
+    with pytest.raises(KeyboardInterrupt):
+        t.finalize(ap,fp)
+    assert hold.exists()
+    assert g.pending_path().exists() or archive.read_bytes()==raw
+    monkeypatch.setattr(t.os,"link",original_link)
+    monkeypatch.setattr(t.Path,"unlink",original_unlink)
+    assert t.finalize(ap,fp)==(point!="after_retire")
+    assert archive.read_bytes()==raw and not g.pending_path().exists()
+
+
+def test_finalization_refuses_conflicting_archive(monkeypatch,tmp_path):
+    from test_transaction_integrity import setup_finalization
+    ap,fp,current,observed,final,put=setup_finalization(monkeypatch,tmp_path)
+    archive,auth,hold=t.finalization_paths(observed["journal_sha256"])
+    put(archive,"wrong archived bytes")
+    with pytest.raises(g.Stop,match="Archived journal differs"):
+        t.finalize(ap,fp)
+    assert archive.read_text()=="wrong archived bytes" and g.pending_path().exists()
