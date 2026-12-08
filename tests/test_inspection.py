@@ -12,3 +12,11 @@ def test_search_change_and_bounds():
     for query in ("","x"*121):
         with pytest.raises(ValueError):summarize(fixture(""),query=query)
     with pytest.raises(ValueError):summarize(fixture(""),previous_digest="bad")
+
+
+def test_partial_sample_is_not_reported_as_complete_search():
+    raw=fixture("visible excerpt without requested text")
+    raw["limited"]=True
+    row=summarize(raw,query="needle")
+    assert row["matches"]==[] and not row["search_complete"]
+    assert summarize(fixture("needle"),query="needle")["search_complete"]

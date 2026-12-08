@@ -49,13 +49,17 @@ async def main():
         live_reference = next(e["reference"] for e in rows if e["label"] == "Initial")
         assert live_reference != reference
         await page.set_content('<p>Visible needle</p><input value="SECRET_TEST"><textarea>PRIVATE_TEST</textarea>'
-                               '<div hidden>Hidden needle</div><table><tr><th>Name</th><td>Value</td></tr></table>')
+                               '<div hidden>Hidden needle</div><div style="opacity:0">Transparent needle</div>'
+                               '<table><tr><th>Name</th><td>Value<table><tr><td>Nested data</td></tr></table></td></tr></table>')
         observed=await tool("browser_status").fn(query="needle",tables=True,detect_change=True)
         inspection=observed["inspection"]
         assert len(inspection["matches"])==1 and "Visible needle" in inspection["matches"][0]
         assert "Hidden needle" not in str(inspection) and "PRIVATE_TEST" not in str(inspection) and "SECRET_TEST" not in str(inspection)
         assert inspection["tables"][0][0][0]["header"] is True
         assert inspection["tables"][0][0][1]["text"]=="Value"
+        assert len(inspection["tables"])==1
+        assert "Transparent needle" not in str(inspection)
+        assert inspection["search_complete"]
         repeat=await tool("browser_status").fn(page_digest=inspection["page_text_digest"])
         assert repeat["inspection"]["text_changed"] is False
         await page.locator("p").evaluate("el => el.textContent='Changed fixture'")

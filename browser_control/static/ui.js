@@ -92,6 +92,7 @@ async function refresh() {
     const data = await (await api('/api/status', {signal:abort.signal})).json();
     if (epoch !== viewerEpoch || document.hidden) return;
     statusLatencyMs = Math.round(performance.now()-started);
+    const recovered = reconnectFailures > 0 || document.documentElement.dataset.connection !== 'online';
     reconnectFailures=0;
     document.documentElement.dataset.connection = 'online';
     $('connectionBadge').textContent = 'Connected';
@@ -137,6 +138,11 @@ async function refresh() {
     showStatus(`${data.title || 'New tab'} · ${data.url}`);
     previewAllowed = !privacyActive || manualOwned;
     syncLive();
+    if (recovered) {
+      listFiles();
+      if ($('bookmarksPanel').open) refreshBookmarks();
+      if ($('diagnosticsPanel').open) refreshDiagnostics();
+    }
   } catch(err) {
     if (epoch !== viewerEpoch) return;
     previewAllowed = false;
@@ -386,7 +392,8 @@ async function listFiles() {
   const epoch = viewerEpoch;
   try {
     const files = await (await api('/api/files')).json();
-    if (epoch !== viewerEpoch || (privacyActive && !manualOwned)) return;
+    if (epoch !== viewerEpoch || (privacyActive && !manualOwned) ||
+        document.documentElement.dataset.connection !== 'online') return;
     $('files').replaceChildren(...files.map(fileRow));
     $('filesCount').textContent = String(files.length);
     pendingTransfers=files.some(f=>f.state==='pending');
@@ -569,7 +576,8 @@ async function refreshDiagnostics() {
   const epoch = viewerEpoch;
   try {
     const d = await (await api('/api/diagnostics')).json();
-    if (epoch !== viewerEpoch || (privacyActive && !manualOwned)) return;
+    if (epoch !== viewerEpoch || (privacyActive && !manualOwned) ||
+        document.documentElement.dataset.connection !== 'online') return;
     const usage = (used, limit, scale, unit) => Number.isFinite(used) && Number.isFinite(limit)
       ? (used/scale).toFixed(0) + '/' + (limit/scale).toFixed(0) + ' ' + unit : 'Unavailable';
     const mcp = d.last_authenticated_mcp_seconds === null ? 'not observed since start' : d.last_authenticated_mcp_seconds + 's ago';
@@ -592,7 +600,8 @@ async function refreshBookmarks() {
   const epoch = viewerEpoch;
   try {
     const rows = await (await api('/api/bookmarks')).json();
-    if (epoch !== viewerEpoch || privacyActive) return;
+    if (epoch !== viewerEpoch || privacyActive ||
+        document.documentElement.dataset.connection !== 'online') return;
     $('bookmarksList').replaceChildren(...rows.map(item => {
       const li = document.createElement('li');
       const open = document.createElement('button');

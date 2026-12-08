@@ -1,5 +1,6 @@
 """Bounded offline endurance probe, using only synthetic pages and disposable profile."""
 import asyncio
+import json
 import os
 import time
 from pathlib import Path
@@ -14,6 +15,16 @@ def limits():
     return result
 
 
+def memory_breakdown():
+    root=Path("/sys/fs/cgroup")
+    stats=dict((k,int(v)) for k,v in (line.split() for line in (root/"memory.stat").read_text().splitlines()))
+    # shmem is a subset of file, not additional memory.
+    return {"current":int((root/"memory.current").read_text()),
+            "peak":int((root/"memory.peak").read_text()),
+            "anon":stats.get("anon"),"file":stats.get("file"),
+            "shmem_in_file":stats.get("shmem"),"kernel":stats.get("kernel")}
+
+
 async def main():
     if os.environ.get("STARS_BROWSER_OFFLINE_SMOKE") != "1":
         raise RuntimeError("Run only in a disposable offline container")
@@ -25,6 +36,7 @@ async def main():
     try:
         before=limits()
         t=time.monotonic()
+        print("ENDURANCE_MEMORY_START",json.dumps(memory_breakdown(),sort_keys=True),flush=True)
         for i in range(cycles):
             await b.tab_new()
             await b._page().set_content("<title>Endurance fixture</title><p>Offline test</p>")
@@ -32,7 +44,7 @@ async def main():
             await b.tab_close()
             assert len(b.context.pages)==1
             if (i+1)%20==0:
-                print("ENDURANCE",i+1,"cycles",flush=True)
+                print("ENDURANCE",i+1,"cycles",json.dumps(memory_breakdown(),sort_keys=True),flush=True)
         after=limits()
         for filename, keys in (("memory.events",("max","oom","oom_kill")),("pids.events",("max",))):
             assert all(after[filename][key]==before[filename][key] for key in keys), filename
