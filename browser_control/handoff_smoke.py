@@ -53,7 +53,7 @@ async def main():
                                '<table><tr><th>Name</th><td>Value<table><tr><td>Nested data</td></tr></table></td></tr></table>')
         observed=await tool("browser_status").fn(query="needle",tables=True,detect_change=True,research=True,capabilities=True)
         assert observed["capabilities"]["research"]
-        assert not observed["capabilities"]["pdf_text_parser"]
+        assert observed["capabilities"]["pdf_text_parser"]
         assert (await tool("browser_status").fn(wait_ms=100))["readiness"]["document_state"] in ("interactive","complete")
         inspection=observed["inspection"]
         assert len(inspection["matches"])==1 and "Visible needle" in inspection["matches"][0]
