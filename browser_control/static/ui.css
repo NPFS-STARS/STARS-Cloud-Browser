@@ -295,3 +295,15 @@ html[data-manual="active"] #controls { display:none; }
 html[data-manual="active"][data-keyboard="open"] #controls { display:block; z-index:40; position:fixed; bottom:0; }
 html[data-manual="active"][data-keyboard="open"] .viewer { bottom:112px; }
 html[data-manual="active"] .manual-toolbar button { min-height:44px; }
+
+/* Keep the address field and both actions on one usable mobile row. */
+@media (max-width: 540px) {
+  .address-bar { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .address-bar #searchWeb { grid-column: 3; min-width: 0; padding-inline: 9px; }
+  .address-symbol { padding-left: 8px; }
+  .address-field { gap: 4px; }
+}
+#bookmarksList { list-style: none; padding: 0; margin: 0; display: grid; gap: 7px; }
+#bookmarksList li { display: flex; gap: 7px; min-width: 0; }
+#bookmarksList li button:first-child { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; text-align: left; }
+#bookmarksList li button:last-child { flex: 0 0 auto; }

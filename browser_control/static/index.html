@@ -36,7 +36,7 @@
         </div>
         <div class="address-field">
           <span class="address-symbol" aria-hidden="true">⌕</span>
-          <input id="url" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Website address" placeholder="example.com or https://example.com">
+          <input id="url" type="url" inputmode="url" enterkeyhint="go" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Website address or search text" placeholder="example.com or search text">
         </div>
         <button id="go" type="button" class="primary-btn go-btn">Go <span aria-hidden="true">↗</span></button>
         <button id="searchWeb" type="button" class="secondary-btn" title="Search the entered text using DuckDuckGo">Search</button>
@@ -64,7 +64,7 @@
         <div class="viewer-actions">
           <button id="takeControl" class="primary-btn" type="button">Take control ⛶</button>
           <button id="secureControl" class="primary-btn" type="button">Secure sign-in</button>
-          <span id="livePill" class="live-pill" aria-live="polite">LIVE</span>
+          <span id="livePill" class="live-pill is-paused" aria-live="polite">PREVIEW</span>
           <button id="jumpFiles" type="button" class="shortcut-btn">Files <span id="filesCount" class="counter" aria-label="Staged files">0</span></button>
           <button id="jumpGrant" type="button" class="shortcut-btn"><span id="aiPill">AI locked</span></button>
         </div>

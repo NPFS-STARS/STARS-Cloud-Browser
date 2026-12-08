@@ -56,3 +56,13 @@ def test_mobile_ui_uses_adaptive_viewport_and_reduced_polling():
     assert 'document.hidden' in js
     assert '7000' in js
     assert '/api/screenshot?format=jpeg' in js
+
+
+def test_viewer_requires_fresh_frame_before_coordinate_input():
+    from pathlib import Path
+    js=(Path(__file__).resolve().parents[1]/'browser_control/static/ui.js').read_text()
+    assert 'if (!canPreview() || !frameReady || navigating || commandBusy || manualBusy) return null;' in js
+    assert 'image.naturalWidth !== viewport.width || image.naturalHeight !== viewport.height' in js
+    assert 'if (frameTarget !== nextTarget) stopPreview();' in js
+    assert 'epoch !== viewerEpoch' in js
+    assert 'if ($(\'textDialog\').open) $(\'textDialog\').close();' in js
