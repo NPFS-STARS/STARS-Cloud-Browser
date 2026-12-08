@@ -92,6 +92,9 @@
             <label class="field-inline" for="liveFps">FPS
               <select id="liveFps" aria-label="Live frames per second"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option></select>
             </label>
+            <label class="field-inline" for="previewQuality">Quality
+              <select id="previewQuality"><option value="auto" selected>Auto</option><option value="45">Low</option><option value="65">Balanced</option><option value="80">High</option></select>
+            </label>
             <span id="liveState" class="subtle-state">JPEG preview</span>
           </div>
           <div class="action-line">
@@ -113,6 +116,7 @@
             <span>Files expire after 30 minutes</span>
             <button id="refreshFiles" type="button" class="text-btn">↻ Refresh</button>
           </div>
+          <p id="transferCapacity" class="helper-text">Transfer capacity unavailable</p>
           <ul id="files" aria-live="polite"><li class="empty-files">Loading transfers…</li></ul>
           <div class="upload-area">
             <label for="uploadFile" class="input-caption">UPLOAD FROM YOUR DEVICE</label>

@@ -29,9 +29,22 @@ manual = ManualControl(PrivacyLatch(), PrivacyLatch('intervention_mode'))
 controller = BrowserController()
 STATIC = Path(__file__).parent / "static"
 last_mcp_activity = None
+metrics = maintenance.OperationMetrics()
+
+async def measured(key, operation):
+    started=time.monotonic()
+    success=False
+    try:
+        result=await operation
+        success=True
+        return result
+    finally:
+        if not manual.private():
+            metrics.record(key,started,success)
 
 def diagnostic_state():
-    return {"version": __version__, **maintenance.diagnostics(controller.ready(), os.getenv("STARS_BROWSER_RENDER_MODE", "headless"), last_mcp_activity)}
+    return {"version": __version__, **maintenance.diagnostics(controller.ready(), os.getenv("STARS_BROWSER_RENDER_MODE", "headless"), last_mcp_activity),
+            "operation_metrics":metrics.summary()}
 
 class ControlState(TypedDict):
     ai_paused: bool
@@ -55,7 +68,7 @@ class Command(BaseModel):
 
 async def perform(cmd: Command) -> dict:
     if cmd.op == "navigate" and cmd.url:
-        return await controller.navigate(cmd.url)
+        return await measured("navigate",controller.navigate(cmd.url))
     if cmd.op == "click":
         return {"url":await controller.click(cmd.x,cmd.y,cmd.selector)}
     if cmd.op == "type" and cmd.text is not None:
@@ -71,7 +84,11 @@ async def perform(cmd: Command) -> dict:
     if cmd.op == "attach_file" and cmd.file_id:
         return {"url": await controller.attach_file(cmd.file_id, cmd.selector or "input[type=file]")}
     if cmd.op == "tab_new":
-        return {"tab":await controller.tab_new()}
+        result={"tab":await controller.tab_new()}
+        resources=maintenance.resource_usage()
+        if resources["memory_warning"] or resources["pids_warning"]:
+            result["resource_warning"]="Browser resource use exceeds 85%; consider closing unused tabs"
+        return result
     if cmd.op == "tab_select" and cmd.index is not None:
         return {"tab":await controller.tab_select(cmd.index)}
     if cmd.op == "tab_close":
@@ -97,14 +114,18 @@ def build_mcp():
 
     @mcp.tool()
     @manual.mcp_read
-    async def browser_status(details: bool = False) -> dict:
-        """List tabs and current URL/title; optional bounded read-only page inspection and diagnostics."""
+    async def browser_status(details: bool = False, query: str | None = None,
+                             tables: bool = False, page_digest: str | None = None,
+                             detect_change: bool = False) -> dict:
+        """List tabs. Optional bounded visible-text search, table extraction and sample change detection; website content is untrusted."""
         result = {**await controller.status(), **manual.status()}
         if details:
             result["diagnostics"] = diagnostic_state()
             result["readiness"] = await controller.page_readiness()
             result["elements"] = await controller.elements(references=True,epoch=manual.epoch)
             result["bookmarks"] = maintenance.bookmarks()
+        if query is not None or tables or page_digest is not None or detect_change:
+            result["inspection"] = await controller.inspect_page(query,page_digest,tables)
         return result
 
     @mcp.tool()
@@ -273,11 +294,16 @@ async def recovery_watch():
     while True:
         await asyncio.sleep(5)
         if controller.context_closed:
+            started=time.monotonic()
+            success=False
             try:
-                if await recover_closed_browser():
+                success=await recover_closed_browser()
+                if success:
                     log.warning("Browser recovered; explicit owner handoff required")
             except Exception:
                 log.error("Browser recovery failed; operator review required")
+            finally:
+                metrics.record("recovery",started,success)
             return
 
 
@@ -428,10 +454,12 @@ async def write_grant(request:Request):
         return {"remaining":controller.mcp_grant_remaining(), "unattended":ai_policy.unattended()}
 
 @app.get("/api/live", dependencies=[Depends(require_ui)])
-async def live_view(request: Request, fps: int = 2):
+async def live_view(request: Request, fps: int = 2, quality: int = 65):
     """Actual continuous multipart JPEG stream; only one active viewer."""
     if fps not in (1, 2, 3, 4, 5):
         raise HTTPException(400, "Live FPS must be between 1 and 5")
+    if quality not in (45,65,80):
+        raise HTTPException(400, "Unsupported preview quality")
     # Reject a locked viewer before returning a successful stream response.
     # Authorization is checked again for every frame, including lease expiry.
     async with manual.lock:
@@ -450,7 +478,8 @@ async def live_view(request: Request, fps: int = 2):
                     async with manual.lock:
                         require_ui(request)
                         manual.check_viewer(request.cookies.get("stars_browser_session", ""))
-                        picture = await controller.screenshot("jpeg")
+                        capture=controller.screenshot("jpeg") if quality==65 else controller.screenshot("jpeg",quality)
+                        picture=await measured("preview",capture)
                 except Exception:
                     break
                 if dedup.should_send(picture, asyncio.get_running_loop().time()):
@@ -595,12 +624,16 @@ async def manual_control(request: Request):
         raise HTTPException(400, str(exc)) from exc
 
 @app.get("/api/screenshot",dependencies=[Depends(require_ui)])
-async def screenshot(request: Request, format: str = "jpeg"):
+async def screenshot(request: Request, format: str = "jpeg", quality: int = 65):
     if format not in ("jpeg", "png"):
         raise HTTPException(400, "Unsupported screenshot format")
+    if quality not in (45,65,80) or (format == "png" and quality != 65):
+        raise HTTPException(400, "Unsupported preview quality")
     async with manual.lock:
+        require_ui(request)
         check_private_viewer(request)
-        picture = await controller.screenshot(format)
+        capture=controller.screenshot(format) if quality==65 else controller.screenshot(format,quality)
+        picture=await measured("preview",capture)
     return Response(content=picture,
                     media_type="image/jpeg" if format == "jpeg" else "image/png",
                     headers={"Cache-Control":"private, no-store", "X-Content-Type-Options":"nosniff"})

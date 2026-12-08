@@ -21,3 +21,11 @@ Follow-up candidate: bounded status request timeout, stale-response epoch checks
 ## Permanent memory envelope
 
 Owner requested 1.5 GiB (1536 MiB, 1610612736 bytes). Compose defaults and qualification runs now use this ceiling, with CPU, PID, shared-memory and containment limits unchanged. Offline stopped upgrades explicitly bind the old ceiling using `memory_upgrade_from_mib` before rendering the new Compose and candidate boundary. The previous live journal is not altered by a source change. Historical evidence at 1200 MiB remains historical, not a claim that the new envelope was deployed.
+
+## Inspection and adaptive viewer follow-up
+
+Optional bounded text search, top-level table extraction and sample-digest comparison through existing authenticated read-only status. Fixed DOM traversal; no arbitrary evaluation, form values, hidden text or additional origins. Scope limited to 24,000 characters, 5,000 text nodes, 12 matches, 4 tables × 20 rows × 8 cells (200 characters/cell). A digest is only a bounded text comparison, not full visual change detection. Adaptive snapshot quality uses observed load latency (45/65/80); live streaming uses selected quality at connection start. Existing MJPEG duplicate suppression retained. Numeric process-local telemetry omits private navigation/preview events; recovery count reflects recovery attempts. Pending downloads show indeterminate progress and recorded staging capacity, not invented totals. Browser-health probe distinguishes unavailable service from failed viewer status; no action replay. Existing resource limits remain; new-tab results include advisory warning when cgroup utilization exceeds 85%.
+
+## Consolidated release acceptance
+
+PR28 viewer regression and cgroup memory composition evidence incorporated into the adaptive-viewer candidate at the 1536 MiB ceiling. Test fixed preview quality choices, indeterminate downloads, unavailable-browser versus viewer failure, and status-only recovery. Bounded inspection avoids converting full table row/cell collections into arrays, excludes nested table data from outer cells, skips transparent text where supported, and explicitly marks incomplete search coverage. Physical phone and production cutover remain distinct acceptance gates.

@@ -82,3 +82,24 @@ def diagnostics(ready: bool, mode: str, last_mcp: float | None) -> dict:
             "last_authenticated_mcp_seconds": None if last_mcp is None else max(0,int(now-last_mcp)),
             "tunnel_connection": "not_measured_by_browser",
             **resource_usage()}
+
+
+class OperationMetrics:
+    """Fixed-key, bounded process-local counters; no page data or identifiers."""
+    KEYS = ("navigate","preview","recovery")
+    def __init__(self):
+        self.rows = {key: {"count":0,"failures":0,"last_ms":None,"mean_ms":None} for key in self.KEYS}
+
+    def record(self, key, started, success):
+        if key not in self.rows:
+            raise ValueError("Unknown metric")
+        row=self.rows[key]
+        elapsed=max(0,min(120000,round((time.monotonic()-started)*1000)))
+        row["count"]+=1
+        row["failures"]+=int(not success)
+        row["last_ms"]=elapsed
+        mean=row["mean_ms"]
+        row["mean_ms"]=elapsed if mean is None else round(mean*0.875+elapsed*0.125)
+
+    def summary(self):
+        return {key:dict(row) for key,row in self.rows.items()}
