@@ -188,7 +188,7 @@ def verify_baseline(c):
          h.get("PidMode")!="host" and h.get("IpcMode")=="private" and
          h.get("UTSMode")!="host" and not h.get("Devices") and not h.get("DeviceRequests"),
          "Unexpected namespace, network or device access")
-    need(0<h["Memory"]<=1258291200 and 0<h["PidsLimit"]<=256 and
+    need(0<h["Memory"]<=1610612736 and 0<h["PidsLimit"]<=256 and
          0<h["NanoCpus"]<=1250000000 and 0<h["ShmSize"]<=268435456,
          "Unexpected or unbounded production resources")
     mounts=c["Mounts"]
@@ -283,7 +283,7 @@ def smoke_isolated(tag, expected):
               "--read-only","--user","10001:10001","--cap-drop","ALL",
               "--security-opt","no-new-privileges:true",
               "--security-opt","seccomp="+str(seccomp),"--init",
-              "--pids-limit","256","--memory","1200m","--cpus","1.25",
+              "--pids-limit","256","--memory","1536m","--cpus","1.25",
               "--shm-size","256m","--env","STARS_BROWSER_CHROMIUM_SANDBOX=1",
               "--env","STARS_BROWSER_RENDER_MODE=headless",
               "--env","STARS_BROWSER_UNATTENDED_AI=0",
@@ -683,7 +683,7 @@ def runtime_acceptance_isolated(tag, expected):
         cmd=("docker","run","--rm","--pull=never","--network","none","--read-only",
              "--user","10001:10001","--cap-drop","ALL","--security-opt","no-new-privileges:true",
              "--security-opt","seccomp="+str(seccomp),"--init","--pids-limit","256",
-             "--memory","1200m","--cpus","1.25","--shm-size","256m",
+             "--memory","1536m","--cpus","1.25","--shm-size","256m",
              "--env","STARS_BROWSER_CHROMIUM_SANDBOX=1","--env","STARS_BROWSER_RENDER_MODE="+mode,
              "--env","STARS_BROWSER_UNATTENDED_AI=0","--env","STARS_BROWSER_PROFILE_ROLE=shared",
              "--tmpfs","/tmp:size=192m,mode=1777,nosuid,nodev",

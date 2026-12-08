@@ -18,7 +18,7 @@ services:
     cap_drop:
       - ALL
     pids_limit: 256
-    mem_limit: 1200m
+    mem_limit: 1536m
     cpus: 1.25
     shm_size: 256m
     tmpfs:
