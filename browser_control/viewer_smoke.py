@@ -79,7 +79,13 @@ async def main():
             await page.goto("https://viewer.invalid/")
 
             async def wait(expr):
-                await page.wait_for_function(expr,timeout=10000)
+                # wait_for_function internally evaluates a string and conflicts
+                # with this strict CSP. Direct fixed test expressions are enough.
+                for _ in range(100):
+                    if await page.evaluate(expr):
+                        return
+                    await asyncio.sleep(0.1)
+                raise AssertionError("Viewer condition not reached: " + expr)
 
             await wait("document.querySelector('#screen').naturalWidth===320")
             await page.locator("#screen").click()
