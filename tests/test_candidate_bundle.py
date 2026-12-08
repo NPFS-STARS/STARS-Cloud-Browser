@@ -46,7 +46,7 @@ class CandidateBundleTests(unittest.TestCase):
         self.assertEqual(result["image_contents"], "NOT_INSPECTED")
 
     def test_versioned_bundle_and_wrong_version(self):
-        version="0.8.1"
+        version="0.9.0-rc1"
         archive=version+"-chromium.tar.gz"
         (self.root/m.ARCHIVE).rename(self.root/archive)
         manifest=self.root/"manifest.txt"
