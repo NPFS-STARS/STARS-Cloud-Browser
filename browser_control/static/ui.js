@@ -119,7 +119,7 @@ async function refresh() {
       $('url').value = data.url === 'about:blank' ? '' : data.url;
     }
     const tabs = $('tabs');
-    const labels = data.tabs.map(t => (t.title || 'New tab').slice(0, 30));
+    const labels = data.tabs.map(t => (t.label || t.title || 'New tab').slice(0, 30));
     if (tabs.options.length !== labels.length || labels.some((v, i) => tabs.options[i]?.text !== v)) {
       tabs.replaceChildren();
       for (const [i, label] of labels.entries()) {
@@ -199,6 +199,8 @@ async function navigateAddress(address) {
     if (result.download_started) {
       await listFiles();
       showStatus('Download started · see File transfers');
+    } else if (Number.isInteger(result.http_status) && result.http_status>=400) {
+      showStatus('Website returned HTTP '+result.http_status);
     }
   } catch (err) {
     if (epoch === viewerEpoch) {
@@ -212,6 +214,11 @@ async function navigateAddress(address) {
   }
 }
 bind('new','tab_new'); bind('close','tab_close');
+$('renameTab').addEventListener('click', () => {
+  if (privacyActive || !currentPage || commandBusy || navigating || manualBusy) return;
+  const label=prompt('Name active tab (empty clears name, maximum 60 characters)');
+  if (label!==null && label.length<=60) execute('tab_rename',{label});
+});
 $('send').addEventListener('click', async () => {
   const text = $('typing').value;
   if (!text) return;

@@ -28,6 +28,7 @@ class BrowserController:
         self.backend = None
         self.context_closed = False
         self.element_refs = {}
+        self.tab_labels = {}
 
     async def start(self) -> None:
         from playwright.async_api import async_playwright
@@ -97,10 +98,12 @@ class BrowserController:
             # Prevent private downloads or staged input files from leaking to MCP.
             # Viewer must save any wanted files before explicit secure release.
             await self.transfers.close()
+            self.tab_labels.clear()
             self.selected = 0
             self.view_mode = "desktop"
 
     async def stop(self) -> None:
+        self.tab_labels.clear()
         await self._clear_element_refs()
         if self.context:
             await self.context.close()
@@ -148,7 +151,28 @@ class BrowserController:
         return pages[self.selected]
 
     async def _tabs(self) -> list[dict[str, Any]]:
-        return [{"id": i, "url": p.url, "title": (await p.title())[:150]} for i,p in enumerate(self.context.pages)]
+        pages=list(self.context.pages)
+        self.tab_labels={p:label for p,label in self.tab_labels.items() if p in pages}
+        rows=[]
+        for i,p in enumerate(pages):
+            row={"id":i,"url":p.url,"title":(await p.title())[:150]}
+            if p in self.tab_labels:
+                row["label"]=self.tab_labels[p]
+            rows.append(row)
+        return rows
+
+    async def tab_rename(self, label: str) -> dict:
+        if not isinstance(label,str) or len(label)>60 or any(ord(c)<32 or ord(c)==127 for c in label):
+            raise ValueError("Tab label must be at most 60 characters without control characters")
+        label=label.strip()
+        async with self.lock:
+            page=self._page()
+            self.tab_labels={p:v for p,v in self.tab_labels.items() if p in self.context.pages}
+            if label:
+                self.tab_labels[page]=label
+            else:
+                self.tab_labels.pop(page,None)
+            return {"tab":self.selected,"label":label}
 
     async def status(self) -> dict[str, Any]:
         async with self.lock:
@@ -177,7 +201,7 @@ class BrowserController:
                 started.set()
             page.on("download", download_started)
             try:
-                await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                response=await page.goto(url, wait_until="domcontentloaded", timeout=30000)
             except PlaywrightError as exc:
                 if "Page.goto: Download is starting" not in str(exc):
                     raise
@@ -188,7 +212,10 @@ class BrowserController:
                 return {"url":page.url,"title":await page.title(),"download_started":True}
             finally:
                 page.remove_listener("download", download_started)
-            return {"url":page.url,"title":await page.title()}
+            result={"url":page.url,"title":await page.title()}
+            if response is not None:
+                result["http_status"]=response.status
+            return result
 
     async def snapshot(self) -> str:
         async with self.lock:
@@ -418,10 +445,12 @@ class BrowserController:
 
     async def tab_close(self) -> int:
         async with self.lock:
+            page=self._page()
+            self.tab_labels.pop(page,None)
             if len(self.context.pages) <= 1:
-                await self._page().goto("about:blank")
+                await page.goto("about:blank")
                 return 0
-            await self._page().close()
+            await page.close()
             self.selected=min(self.selected,len(self.context.pages)-1)
             viewport = self._page().viewport_size
             self.view_mode = "compact" if viewport and viewport.get("width") == 390 else "desktop"

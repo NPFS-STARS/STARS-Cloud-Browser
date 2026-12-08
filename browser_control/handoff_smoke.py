@@ -76,6 +76,12 @@ async def main():
         assert (await tool("browser_status").fn(page_digest=inspection["page_text_digest"]))["inspection"]["text_changed"]
         await page.set_content('<title>Handoff test</title><button id="button" onclick="this.textContent=\'Human clicked\'">Initial</button>')
         initial = await tool("browser_status").fn()
+        assert (await controller.tab_rename("Research tab"))["label"]=="Research tab"
+        assert (await controller.status())["tabs"][0]["label"]=="Research tab"
+        await controller.tab_new()
+        assert "label" not in (await controller.status())["tabs"][1]
+        await controller.tab_close()
+        assert (await controller.status())["tabs"][0]["label"]=="Research tab"
         assert (await tool("browser_request_human").fn())["ai_paused"]
         for name in ("browser_snapshot", "browser_screenshot", "browser_status", "browser_files"):
             try:
@@ -105,6 +111,7 @@ async def main():
         await manual.change("synthetic-owner", "secure_release", scrub=controller.clear_sensitive_tabs)
         assert len(controller.context.pages) == 1
         assert controller._page().url == "about:blank"
+        assert not controller.tab_labels
         assert not manual.private()
         # Deliberate context closure in the disposable test only: resume the
         # profile without automatically releasing AI or replaying an action.
