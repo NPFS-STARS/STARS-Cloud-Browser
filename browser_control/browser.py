@@ -241,7 +241,23 @@ class BrowserController:
             params = {"type": image_format, "full_page": False, "timeout": 15000}
             if image_format == "jpeg":
                 params["quality"] = quality
-            return await self._page().screenshot(**params)
+            from playwright.async_api import Error
+            page=self._page()
+            url=page.url
+            # Only the known transient compositor capture error is retryable.
+            # Never retry navigation, clicks, closed pages or generic failures.
+            try:
+                return await page.screenshot(**params)
+            except Error as exc:
+                if "Protocol error (Page.captureScreenshot): Unable to capture screenshot" not in str(exc):
+                    raise
+                if page.is_closed() or self._page() is not page or page.url!=url:
+                    raise
+                await asyncio.sleep(0.15)
+                if page.is_closed() or self._page() is not page or page.url!=url:
+                    raise
+                params["timeout"]=2000
+                return await page.screenshot(**params)
 
     async def history(self, direction: str) -> str:
         if direction not in ("back", "forward", "reload"):

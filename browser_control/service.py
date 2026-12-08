@@ -141,6 +141,8 @@ def build_mcp():
                 "outline":True,"table_extraction":True,"semantic_label_filter":True,
                 "document_wait_max_ms":2000,"download_digest":"sha256",
                 "optional_chunk_encoding":"gzip","maximum_tabs":5,
+                "upload_identical_resend":True,"upload_finish_idempotent":True,
+                "transfer_resume_scope":"same live service and unexpired temporary record; not restart recovery",
                 "pdf_text_parser":True,"pdf_parser":"pypdf 7.3.0","pdf_max_bytes":8388608,
                 "pdf_max_pages_per_call":3,"persistent_checkpoints":True,
                 "checkpoint_scope":"owner-saved URL lists, no automatic navigation or state replay",
@@ -265,14 +267,14 @@ def build_mcp():
     @mcp.tool()
     @manual.mcp_mutation
     async def browser_upload_append(file_id: str, offset: int, data_base64: str) -> dict:
-        """Append a bounded, position-checked base64 chunk to an active upload."""
+        """Append a bounded chunk; identical committed resends are safe while the upload remains pending."""
         controller.require_mcp_write()
         return await controller.transfers.append_upload(file_id, offset, data_base64)
 
     @mcp.tool()
     @manual.mcp_mutation
     async def browser_upload_finish(file_id: str) -> dict:
-        """Finish a staged upload before attaching it to the website."""
+        """Finish an upload and verify SHA-256; repeat finish is safe while the record exists."""
         controller.require_mcp_write()
         return await controller.transfers.finish_upload(file_id)
 

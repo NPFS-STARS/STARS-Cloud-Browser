@@ -152,8 +152,20 @@ class TransferStore:
             rec = self.records.get(ident)
             if not rec or rec.direction != 'upload' or rec.state != 'pending':
                 raise ValueError('Upload not in progress')
-            if not isinstance(offset, int) or rec.size != offset:
+            if type(offset) is not int or offset<0 or offset>rec.size:
                 raise ValueError('Upload offset mismatch')
+            if rec.path.stat().st_size!=rec.size:
+                raise ValueError('Upload size verification failed')
+            if offset<rec.size:
+                # A client may have lost the successful response. Accept only
+                # a wholly committed, byte-identical resend; never overwrite.
+                if offset+len(raw)>rec.size:
+                    raise ValueError('Upload offset mismatch')
+                with rec.path.open('rb') as saved:
+                    saved.seek(offset)
+                    if saved.read(len(raw))!=raw:
+                        raise ValueError('Upload resend does not match committed bytes')
+                return rec.summary()
             if rec.size + len(raw) > MAX_FILE_BYTES:
                 raise ValueError('File exceeds 16 MiB limit')
             # Existing rec.size is already counted in stored totals.
@@ -167,10 +179,15 @@ class TransferStore:
         async with self.lock:
             self._purge()
             rec = self.records.get(ident)
-            if not rec or rec.direction != 'upload' or rec.state != 'pending':
+            if not rec or rec.direction != 'upload' or rec.state not in ('pending','ready'):
                 raise ValueError('Upload not in progress')
             if rec.path.stat().st_size != rec.size:
                 raise ValueError('Upload size verification failed')
+            with rec.path.open('rb') as f:
+                digest=hashlib.file_digest(f,'sha256').hexdigest()
+            if rec.sha256 is not None and rec.sha256!=digest:
+                raise ValueError('Upload integrity verification failed')
+            rec.sha256=digest
             rec.state = 'ready'
             return rec.summary()
 

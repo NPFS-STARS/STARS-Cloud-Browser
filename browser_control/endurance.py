@@ -41,7 +41,12 @@ async def main():
         for i in range(cycles):
             await b.tab_new()
             await b._page().set_content("<title>Endurance fixture</title><p>Offline test</p>")
-            assert (await b.screenshot("jpeg")).startswith(b"\xff\xd8")
+            try:
+                assert (await b.screenshot("jpeg")).startswith(b"\xff\xd8")
+            except Exception:
+                print("ENDURANCE_CAPTURE_FAILURE",i+1,json.dumps(memory_breakdown(),sort_keys=True),
+                      json.dumps(limits(),sort_keys=True),flush=True)
+                raise
             await b.tab_close()
             assert len(b.context.pages)==1
             if (i+1)%20==0:
