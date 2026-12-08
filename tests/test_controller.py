@@ -97,3 +97,31 @@ async def test_close_tab_refreshes_active_viewport_mode():
     b.view_mode="compact"
     assert await b.tab_close()==0
     assert b.view_mode=="desktop"
+
+
+@pytest.mark.asyncio
+async def test_tab_labels_are_bounded_and_follow_page_identity():
+    class Page:
+        url="about:blank"
+        async def title(self):return "Fixture"
+    b=BrowserController()
+    a,c=Page(),Page()
+    b.context=type("Context",(),{"pages":[a,c]})()
+    await b.tab_rename("Research")
+    b.selected=1
+    await b.tab_rename("Second")
+    b.context.pages=[c]
+    b.selected=0
+    assert (await b._tabs())[0]["label"]=="Second"
+    assert a not in b.tab_labels
+    for bad in ("x"*61,"line\nbreak"):
+        with pytest.raises(ValueError):await b.tab_rename(bad)
+    await b.tab_rename("")
+    assert "label" not in (await b._tabs())[0]
+
+
+def test_network_error_classification_redacts_raw_messages():
+    from browser_control.navigation_errors import classify
+    for err,code in (("ERR_NAME_NOT_RESOLVED","dns_failure"),("ERR_CERT_DATE_INVALID","tls_certificate"),("ERR_CONNECTION_REFUSED","connection_refused"),("ERR_UNKNOWN","browser_operation_failed")):
+        observed,detail=classify(RuntimeError("Page.goto: net::"+err+" at https://example.org/private?secret=x"))
+        assert observed==code and "secret" not in detail
