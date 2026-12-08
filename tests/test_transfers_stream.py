@@ -366,3 +366,26 @@ async def test_download_digest_and_opt_in_compression(tmp_path):
     assert packed["chunk_sha256"]==hashlib.sha256(data[7:]).hexdigest()
     assert packed["file_sha256"]==row["sha256"] and packed["next_offset"]==len(data)
     await store.close()
+
+
+@pytest.mark.asyncio
+async def test_interrupted_upload_response_resend_and_finish(tmp_path):
+    import hashlib
+    store=TransferStore(tmp_path)
+    start=await store.begin_upload("fixture.txt")
+    ident=start["id"]
+    encode=lambda data:base64.b64encode(data).decode()
+    first=await store.append_upload(ident,0,encode(b"first"))
+    assert first["size"]==5
+    assert (await store.append_upload(ident,0,encode(b"first")))["size"]==5
+    with pytest.raises(ValueError,match="resend"):
+        await store.append_upload(ident,0,encode(b"wrong"))
+    with pytest.raises(ValueError,match="offset"):
+        await store.append_upload(ident,4,encode(b"overlap"))
+    assert (await store.append_upload(ident,5,encode(b"last")))["size"]==9
+    final=await store.finish_upload(ident)
+    assert final["sha256"]==hashlib.sha256(b"firstlast").hexdigest()
+    assert await store.finish_upload(ident)==final
+    assert (tmp_path/ident).read_bytes()==b"firstlast"
+    await store.close()
+    with pytest.raises(ValueError):await store.finish_upload(ident)

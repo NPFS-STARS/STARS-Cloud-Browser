@@ -23,13 +23,14 @@ async def main():
             wrong = await page.screenshot(type="jpeg")
             await page.set_viewport_size({"width":390,"height":844})
             state = {"privacy_active":False,"manual_owned":False,"secure_active":False,
-                     "url":"https://example.org/","title":"Fixture","tabs":[{"title":"Fixture"}],
+                     "url":"https://example.org/","title":"Fixture","tabs":[{"title":"Fixture","url":"https://example.org/?secret=fixture#anchor"}],
                      "tab":0,"view_mode":"compact","viewport":{"width":390,"height":844},
                      "mcp_grant_remaining":0}
             mode = {"preview":"wrong","status":200,"health":200}
             transfers=[{"id":"a"*32,"name":"fixture.bin","direction":"download","state":"pending","size":0}]
             qualities=[]
             calls, bookmarks, errors, unexpected = [], [], [], []
+            checkpoints=[]
             csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 
             async def route(request):
@@ -57,6 +58,12 @@ async def main():
                     await request.fulfill(content_type="image/jpeg",body=jpeg if mode["preview"]=="correct" else wrong)
                 elif path == "/api/live":
                     await request.fulfill(status=503,body="Synthetic unavailable")
+                elif path == "/api/checkpoints":
+                    if request.request.method=="POST":
+                        data=request.request.post_data_json
+                        if data["action"]=="save":checkpoints.append({"id":"a"*32,"name":data["name"],"urls":data["urls"]})
+                        elif data["action"]=="remove":checkpoints.clear()
+                    await request.fulfill(json=checkpoints)
                 elif path == "/api/bookmarks":
                     if request.request.method=="POST":
                         data=request.request.post_data_json
@@ -81,7 +88,7 @@ async def main():
 
             await page.route("**/*",route)
             page.on("pageerror",lambda error:errors.append(str(error)))
-            page.on("dialog",lambda dialog:dialog.accept())
+            page.on("dialog",lambda dialog:dialog.accept("Fixture checkpoint") if dialog.type=="prompt" else dialog.accept())
             await page.goto("https://viewer.invalid/")
 
             async def wait(expr):
@@ -127,6 +134,12 @@ async def main():
             assert bookmarks==[{"url":"https://example.org/","title":"Fixture"}]
             await page.locator("#bookmarksList button").filter(has_text="Remove").click()
             await wait("document.querySelector('#bookmarksList').children.length===0")
+            await page.locator("#checkpointsPanel summary").click()
+            await page.locator("#saveCheckpoint").click()
+            await wait("document.querySelector('#checkpointsList').textContent.includes('Fixture checkpoint')")
+            assert checkpoints[0]["urls"]==["https://example.org/"]
+            await page.locator("#checkpointsList button").filter(has_text="Remove").click()
+            await wait("document.querySelector('#checkpointsList').children.length===0")
             await page.locator("#diagnosticsPanel summary").click()
             await wait("document.querySelector('#diagnosticsText').textContent.includes('150/256')")
             await page.locator("#url").fill("offline search fixture")

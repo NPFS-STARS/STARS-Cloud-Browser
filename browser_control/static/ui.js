@@ -31,6 +31,7 @@ let fastFrames = 0;
 let filesBusy = false;
 let pendingTransfers = false;
 let reconnectFailures = 0;
+let checkpointTabs = [];
 
 async function api(path, options = {}) {
   const res = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...options });
@@ -67,6 +68,8 @@ async function execute(op, args = {}) {
 }
 function clearViewerContent() {
   currentPage = null;
+  checkpointTabs = [];
+  $('checkpointsList').replaceChildren();
   $('bookmarksList').replaceChildren();
   $('diagnosticsText').textContent = 'Unavailable';
   $('screenText').textContent = '';
@@ -114,6 +117,7 @@ async function refresh() {
     if (frameTarget !== nextTarget) stopPreview();
     frameTarget = nextTarget;
     currentPage = {url:data.url,title:data.title || ''};
+    checkpointTabs = data.tabs.map(t=>t.url).filter(u=>typeof u==='string');
     viewport = nextViewport;
     if (!addressDirty && !navigating && document.activeElement !== $('url')) {
       $('url').value = data.url === 'about:blank' ? '' : data.url;
@@ -141,6 +145,7 @@ async function refresh() {
     if (recovered) {
       listFiles();
       if ($('bookmarksPanel').open) refreshBookmarks();
+      if ($('checkpointsPanel').open) refreshCheckpoints();
       if ($('diagnosticsPanel').open) refreshDiagnostics();
     }
   } catch(err) {
@@ -598,6 +603,7 @@ async function refreshDiagnostics() {
       'Preview load ' + (snapshotMs ?? 'unknown') + ' ms',
       'Last navigation ' + (d.operation_metrics?.navigate?.last_ms ?? 'unknown') + ' ms',
       'Recoveries ' + (d.operation_metrics?.recovery?.count ?? 'unknown'),
+      'Memory trend ' + (d.memory_trend?.growth_warning ? 'sustained growth; investigate' : (d.memory_trend?.samples ?? 0)+' samples'),
       'Last authenticated MCP activity: ' + mcp, 'Tunnel connection itself not measured'
     ].join(' · ');
   } catch (_) { $('diagnosticsText').textContent = 'Diagnostics unavailable'; }
@@ -636,6 +642,52 @@ $('saveBookmark').addEventListener('click', () => {
   }
 });
 $('bookmarksPanel').addEventListener('toggle', () => { if ($('bookmarksPanel').open) refreshBookmarks(); });
+async function refreshCheckpoints() {
+  if (privacyActive || document.hidden || document.documentElement.dataset.connection!=='online') return;
+  const epoch=viewerEpoch;
+  try {
+    const rows=await (await api('/api/checkpoints')).json();
+    if (epoch!==viewerEpoch || privacyActive || document.documentElement.dataset.connection!=='online') return;
+    $('checkpointsList').replaceChildren(...rows.map(row=>{
+      const li=document.createElement('li'), label=document.createElement('strong');
+      label.textContent=row.name;li.append(label);
+      for(const url of row.urls) {
+        const button=document.createElement('button');
+        button.type='button';button.textContent=url;
+        button.addEventListener('click',()=>{if(!privacyActive && confirm('Open this saved page in the current tab?')) navigateAddress(url);});
+        li.append(button);
+      }
+      const remove=document.createElement('button');remove.type='button';remove.textContent='Remove';
+      remove.addEventListener('click',()=>changeCheckpoint({action:'remove',ident:row.id}));
+      li.append(remove);return li;
+    }));
+  } catch (_) { showStatus('Checkpoints unavailable'); }
+}
+async function changeCheckpoint(cmd) {
+  if(privacyActive || document.documentElement.dataset.connection!=='online')return;
+  const epoch=viewerEpoch;
+  try{
+    await api('/api/checkpoints',{method:'POST',headers:{'Content-Type':'application/json','X-STARS-BROWSER-UI':'1'},body:JSON.stringify(cmd)});
+    if(epoch===viewerEpoch) await refreshCheckpoints();
+  }catch(err){if(epoch===viewerEpoch)showStatus('Checkpoint error: '+err.message);}
+}
+$('saveCheckpoint').addEventListener('click',()=>{
+  if(privacyActive || commandBusy || navigating || manualBusy || document.documentElement.dataset.connection!=='online')return;
+  const urls=[];
+  for(const raw of checkpointTabs.slice(0,5)){
+    try{
+      const u=new URL(raw);
+      if(!['http:','https:'].includes(u.protocol)||u.username||u.password)continue;
+      u.search='';u.hash='';
+      if(!urls.includes(u.href))urls.push(u.href);
+    }catch(_){}
+  }
+  if(!urls.length){showStatus('No public HTTP(S) pages to save');return;}
+  const name=prompt('Checkpoint name (1–60 characters)');
+  if(name===null||!name.trim()||name.length>60)return;
+  if(confirm('Save these exact shared addresses? Paths may contain private data.\n\n'+urls.join('\n')))changeCheckpoint({action:'save',name,urls});
+});
+$('checkpointsPanel').addEventListener('toggle',()=>{if($('checkpointsPanel').open)refreshCheckpoints();});
 $('diagnosticsPanel').addEventListener('toggle', () => { if ($('diagnosticsPanel').open) refreshDiagnostics(); });
 $('refreshDiagnostics').addEventListener('click', refreshDiagnostics);
 function openPanel(id) {
