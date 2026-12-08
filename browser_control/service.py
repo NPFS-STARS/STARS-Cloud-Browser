@@ -14,6 +14,7 @@ from fastapi import FastAPI, Request, HTTPException, Depends, UploadFile, File
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
+from . import __version__
 from .browser import BrowserController
 from .transfers import MAX_FILE_BYTES
 from .request_limits import BoundedRequestBody
@@ -30,7 +31,7 @@ STATIC = Path(__file__).parent / "static"
 last_mcp_activity = None
 
 def diagnostic_state():
-    return maintenance.diagnostics(controller.ready(), os.getenv("STARS_BROWSER_RENDER_MODE", "headless"), last_mcp_activity)
+    return {"version": __version__, **maintenance.diagnostics(controller.ready(), os.getenv("STARS_BROWSER_RENDER_MODE", "headless"), last_mcp_activity)}
 
 class ControlState(TypedDict):
     ai_paused: bool
@@ -165,13 +166,18 @@ def build_mcp():
 
     @mcp.tool()
     @manual.mcp_mutation
-    async def browser_tabs(operation: str="list", index: int | None=None) -> dict:
-        """List, create, select, or close browser tabs; at most five tabs."""
+    async def browser_tabs(operation: str="list", index: int | None=None, mode: str | None=None) -> dict:
+        """List, create, select or close tabs; optionally set viewport with new/select."""
+        if mode is not None and (operation not in ("new","select") or mode not in ("compact","desktop")):
+            raise ValueError("Viewport mode is supported only with new/select")
         if operation == "list": return await controller.status()
         op={"new":"tab_new","select":"tab_select","close":"tab_close"}.get(operation)
         if not op: raise ValueError("Invalid tab operation")
         if op == "tab_close": controller.require_mcp_write()
-        return await perform(Command(op=op,index=index))
+        result = await perform(Command(op=op,index=index))
+        if mode is not None:
+            result["viewport"] = await controller.viewport(mode)
+        return result
 
     @mcp.tool()
     @manual.mcp_read
@@ -309,7 +315,7 @@ app.include_router(passkey_router)
 
 @app.get("/healthz")
 async def healthz():
-    return {"service":"stars-cloud-browser","ready":controller.ready()}
+    return JSONResponse({"service":"stars-cloud-browser","ready":controller.ready(),"version":__version__},status_code=200 if controller.ready() else 503,headers={"Cache-Control":"no-store"})
 
 @app.get("/login")
 async def login_page():

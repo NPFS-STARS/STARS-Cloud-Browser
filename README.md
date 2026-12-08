@@ -10,7 +10,7 @@ The app is an independently operated STARS component. **It is not STARS Commande
 
 Follow the [SSH upgrade and guarded rollback sequence](docs/SETUP_AND_SECURITY.md#14a-updating-an-existing-installation-from-ssh). Do not use the fresh-install commands to upgrade a running service. The candidate must pass exact-artifact acceptance before cutover.
 
-**v0.8.0 RC1 is staged, not deployed.** See the [AI-first design and qualification history](docs/v080-ai-first.md) and [RC1 preparation checklist](docs/v080-rc1-release.md). The current live version is not implied by this source branch. Chromium is the default; official Chrome is an optional local build. Firefox, WebRTC and audio are deferred.
+**v0.8.1 is the maintenance candidate.** See [maintenance scope and limitations](docs/v081-maintenance.md). See the [AI-first design and qualification history](docs/v080-ai-first.md) and [RC1 preparation checklist](docs/v080-rc1-release.md). The current live version is not implied by this source branch. Chromium is the default; official Chrome is an optional local build. Firefox, WebRTC and audio are deferred.
 
 ## Historical v0.4.1 baseline
 
