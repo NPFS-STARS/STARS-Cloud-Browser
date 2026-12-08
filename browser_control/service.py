@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hmac
+import logging
 import os
 import time
 from pathlib import Path
@@ -238,14 +239,51 @@ def build_mcp():
     return mcp
 
 mcp = build_mcp()
+log = logging.getLogger("stars.recovery")
+
+
+async def recover_closed_browser():
+    """One attempt after observed context closure; no action replay or unlock."""
+    async with manual.lock:
+        if controller.context is None or not controller.context_closed:
+            return False
+        # Fail closed before any profile restart. An existing secure latch stays set.
+        manual.pause_for_recovery_locked()
+        await asyncio.wait_for(controller.stop(), timeout=20)
+        controller.context = None
+        controller.playwright = None
+        await asyncio.wait_for(controller.start(), timeout=30)
+        if not controller.ready():
+            raise RuntimeError("Browser recovery did not establish readiness")
+        return True
+
+
+async def recovery_watch():
+    # One recovery attempt per service lifetime, not an infinite restart loop.
+    while True:
+        await asyncio.sleep(5)
+        if controller.context_closed:
+            try:
+                if await recover_closed_browser():
+                    log.warning("Browser recovered; explicit owner handoff required")
+            except Exception:
+                log.error("Browser recovery failed; operator review required")
+            return
+
 
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
     check_configuration()
     await controller.start()
-    async with mcp.session_manager.run():
-        yield
-    await controller.stop()
+    supervisor = asyncio.create_task(recovery_watch())
+    try:
+        async with mcp.session_manager.run():
+            yield
+    finally:
+        supervisor.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await supervisor
+        await controller.stop()
 
 stream_gate = asyncio.Lock()
 

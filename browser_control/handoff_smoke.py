@@ -60,7 +60,22 @@ async def main():
         assert len(controller.context.pages) == 1
         assert controller._page().url == "about:blank"
         assert not manual.private()
-        print("PASS: real graphical browser, registered MCP pause, owner click, durable latch, same-page release, secure neutral-tab cleanup")
+        # Deliberate context closure in the disposable test only: resume the
+        # profile without automatically releasing AI or replaying an action.
+        await controller.context.close()
+        assert controller.context_closed and not controller.ready()
+        assert await service.recover_closed_browser()
+        assert controller.ready() and manual.intervention_active()
+        try:
+            await tool("browser_snapshot").fn()
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError("AI resumed after recovery without owner handoff")
+        await manual.change("synthetic-owner", "secure_take")
+        await manual.change("synthetic-owner", "secure_release", scrub=controller.clear_sensitive_tabs)
+        assert not manual.private()
+        print("PASS: real graphical browser, registered MCP pause, owner click, durable latch, same-page release, secure neutral-tab cleanup and owner-gated context recovery")
     finally:
         await controller.stop()
 

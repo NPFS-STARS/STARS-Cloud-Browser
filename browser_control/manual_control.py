@@ -47,6 +47,14 @@ class ManualControl:
                 "human_intervention_requested": self.intervention_active() and not self.secure_private(),
                 "manual_active": self.active()}
 
+    def pause_for_recovery_locked(self):
+        """Caller owns manual.lock; durable intervention before recovery."""
+        if not self.lock.locked():
+            raise RuntimeError("Recovery requires the manual lock")
+        self._set_intervention(True)
+        self.owner = None
+        self.until = 0.0
+
     async def request_human(self):
         async with self.lock:
             if not self.private() and not self.active():
