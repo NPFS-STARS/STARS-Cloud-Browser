@@ -43,8 +43,10 @@ async function command(op, args = {}) {
 async function execute(op, args = {}) {
   if (commandBusy || navigating || manualBusy) return;
   commandBusy = true;
+  const epoch = viewerEpoch;
   try {
     await command(op, args);
+    if (epoch !== viewerEpoch) return;
     if (['tab_new','tab_select','tab_close','back','forward','reload','viewport'].includes(op)) {
       frameReady = false;
       stopPreview();
@@ -156,10 +158,12 @@ async function navigateAddress(address) {
   if (navigating || commandBusy || manualBusy) return;
   if (!address) { showStatus('Enter a website address'); return; }
   navigating = true;
+  const epoch = viewerEpoch;
   $('go').disabled = true;
   $('url').readOnly = true;
   try {
     const result = await command('navigate', {url:address});
+    if (epoch !== viewerEpoch) return;
     stopPreview();
     $('url').value = result.url === 'about:blank' ? '' : result.url;
     addressDirty = false;
@@ -169,8 +173,10 @@ async function navigateAddress(address) {
       showStatus('Download started · see File transfers');
     }
   } catch (err) {
-    addressDirty = true;
-    showStatus(`Error: ${err.message}`);
+    if (epoch === viewerEpoch) {
+      addressDirty = true;
+      showStatus(`Error: ${err.message}`);
+    }
   } finally {
     navigating = false;
     $('go').disabled = false;
@@ -335,9 +341,10 @@ function fileRow(file) {
   return li;
 }
 async function listFiles() {
+  const epoch = viewerEpoch;
   try {
     const files = await (await api('/api/files')).json();
-    if (privacyActive && !manualOwned) return;
+    if (epoch !== viewerEpoch || (privacyActive && !manualOwned)) return;
     $('files').replaceChildren(...files.map(fileRow));
     $('filesCount').textContent = String(files.length);
     if (!files.length) {
@@ -512,9 +519,10 @@ $('resumeUnattended').addEventListener('click', () => {
 });
 async function refreshDiagnostics() {
   if (document.hidden || (privacyActive && !manualOwned)) return;
+  const epoch = viewerEpoch;
   try {
     const d = await (await api('/api/diagnostics')).json();
-    if (privacyActive && !manualOwned) return;
+    if (epoch !== viewerEpoch || (privacyActive && !manualOwned)) return;
     const usage = (used, limit, scale, unit) => Number.isFinite(used) && Number.isFinite(limit)
       ? (used/scale).toFixed(0) + '/' + (limit/scale).toFixed(0) + ' ' + unit : 'Unavailable';
     const mcp = d.last_authenticated_mcp_seconds === null ? 'not observed since start' : d.last_authenticated_mcp_seconds + 's ago';
@@ -531,9 +539,10 @@ async function refreshDiagnostics() {
 }
 async function refreshBookmarks() {
   if (privacyActive || document.hidden) return;
+  const epoch = viewerEpoch;
   try {
     const rows = await (await api('/api/bookmarks')).json();
-    if (privacyActive) return;
+    if (epoch !== viewerEpoch || privacyActive) return;
     $('bookmarksList').replaceChildren(...rows.map(item => {
       const li = document.createElement('li');
       const open = document.createElement('button');
