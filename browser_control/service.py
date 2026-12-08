@@ -607,6 +607,7 @@ async def file_download(ident: str, request: Request):
 async def file_delete(ident: str, request: Request):
     try:
         async with manual.lock:
+            require_ui(request)
             check_private_viewer(request)
             await controller.transfers.remove(ident)
     except ValueError as exc:
@@ -741,6 +742,7 @@ async def screenshot(request: Request, format: str = "jpeg", quality: int = 65):
 @app.get("/api/snapshot",dependencies=[Depends(require_ui)])
 async def snapshot(request: Request):
     async with manual.lock:
+        require_ui(request)
         check_private_viewer(request)
         content = await controller.snapshot()
     return Response(content=content, media_type="text/plain; charset=utf-8",

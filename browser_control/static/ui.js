@@ -99,6 +99,14 @@ async function refresh() {
     reconnectFailures=0;
     document.documentElement.dataset.connection = 'online';
     $('connectionBadge').textContent = 'Connected';
+    const privacyChanged = privacyActive !== (data.privacy_active === true) ||
+      secureActive !== (data.secure_active === true) || manualOwned !== (data.manual_owned === true);
+    if (privacyChanged) {
+      viewerEpoch += 1;
+      previewAllowed = false;
+      clearViewerContent();
+      stopPreview();
+    }
     privacyActive = data.privacy_active === true;
     secureActive = data.secure_active === true;
     if (privacyActive && !data.manual_owned) {
@@ -167,7 +175,7 @@ async function refresh() {
     } catch (_) {
       if (epoch===viewerEpoch) $('connectionBadge').textContent='Disconnected';
     }
-    showStatus('Connection unavailable; retrying status only. No actions replayed.');
+    if (epoch === viewerEpoch) showStatus('Connection unavailable; retrying status only. No actions replayed.');
   }
   finally {
     clearTimeout(timeout);

@@ -389,3 +389,27 @@ async def test_interrupted_upload_response_resend_and_finish(tmp_path):
     assert (tmp_path/ident).read_bytes()==b"firstlast"
     await store.close()
     with pytest.raises(ValueError):await store.finish_upload(ident)
+
+
+@pytest.mark.asyncio
+async def test_retired_transfer_store_cannot_accept_late_work(tmp_path):
+    store = TransferStore(tmp_path)
+    started = asyncio.Event()
+    class Fixture:
+        suggested_filename = "fixture.txt"
+        async def save_as(self, path):
+            Path(path).write_bytes(b"fixture")
+            started.set()
+            await asyncio.Event().wait()
+    store.observe_download(Fixture())
+    await asyncio.wait_for(started.wait(), timeout=2)
+    await store.close()
+    assert not store.accepting and not store.tasks and not store.records
+    store.observe_download(Fixture())
+    assert not store.tasks
+    with pytest.raises(ValueError, match="closed"):
+        await store.begin_upload("late.txt")
+    assert not list(tmp_path.iterdir())
+    replacement=TransferStore(tmp_path)
+    assert (await replacement.begin_upload("new.txt"))["state"]=="pending"
+    await replacement.close()

@@ -32,6 +32,8 @@ class BrowserController:
 
     async def start(self) -> None:
         from playwright.async_api import async_playwright
+        if not self.transfers.accepting:
+            self.transfers = TransferStore(self.transfers.root)
         self.playwright = await async_playwright().start()
         self.backend = BackendConfig.from_environment()
         profile = self.backend.profile
@@ -89,15 +91,22 @@ class BrowserController:
         Website cookies remain in the explicitly shared profile."""
         async with self.lock:
             await self._clear_element_refs()
+            retired = self.transfers
+            retired.quiesce()
             old = list(self.context.pages)
-            await self.context.new_page()
+            neutral = await self.context.new_page()
             for page in old:
                 await page.close(run_before_unload=False)
             if len(self.context.pages) != 1 or self.context.pages[0].url != "about:blank":
                 raise RuntimeError("Privacy handoff could not verify a neutral tab")
             # Prevent private downloads or staged input files from leaking to MCP.
             # Viewer must save any wanted files before explicit secure release.
-            await self.transfers.close()
+            await retired.close()
+            # A newly created store is bound only to the verified neutral page.
+            # Old page callbacks retain the permanently closed store.
+            neutral.remove_listener("download", retired.observe_download)
+            self.transfers = TransferStore(retired.root)
+            self._watch_page(neutral)
             self.tab_labels.clear()
             self.selected = 0
             self.view_mode = "desktop"
@@ -107,6 +116,8 @@ class BrowserController:
         # Always attempt independent cleanup steps even when one fails.
         # An unsuccessful cleanup is reported, not treated as a clean shutdown.
         self.context_closed=True
+        if isinstance(self.transfers, TransferStore):
+            self.transfers.quiesce()
         try:
             await self._clear_element_refs()
         finally:
