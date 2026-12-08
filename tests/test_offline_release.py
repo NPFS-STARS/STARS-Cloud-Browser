@@ -29,7 +29,7 @@ def fixture(monkeypatch,tmp_path,baseline):
     sec=put(security/"seccomp_profile.json",'{"defaultAction":"SCMP_ACT_ERRNO"}')
     fw=put(security/"firewall.py","# synthetic firewall fixture")
     env=put(root/".env","SYNTHETIC=1")
-    def compose(tag,pid):return "services:\n  browser:\n    image: "+tag+"\n    pids_limit: "+str(pid)+"\n"
+    def compose(tag,pid):return "services:\n  browser:\n    image: "+tag+"\n    restart: 'no'\n    pids_limit: "+str(pid)+"\n"
     def guard(tag,image):return "IMAGE = '"+image+"'\nSECCOMP = '"+g.digest(sec)+"'\ninspect('"+tag+"')\n"
     co=put(root/"compose.yaml",compose(OT,160) if baseline=="stopped" else compose(NT,256))
     gu=put(security/"startup_guard.py",guard(OT,OLD) if baseline=="stopped" else guard(NT,NEW))
@@ -94,6 +94,10 @@ def fixture(monkeypatch,tmp_path,baseline):
             assert "--no-build" in args and args[args.index("--pull")+1]=="never"
             current["c"]=container(NT,NEW,256)
             current["c"]["State"]["Status"]="created"
+            if "stop_grace_period: 55s" in co.read_text():
+                current["c"]["Config"]["StopTimeout"]=55
+            if "mem_limit: 1536m" in co.read_text():
+                current["c"]["HostConfig"]["Memory"]=1610612736
             if fault.get("boundary"):current["c"]["Config"]["Env"]=["SYNTHETIC=2"]
             return ""
         if args[:2]==("docker","start"):
@@ -421,3 +425,34 @@ def test_explicit_memory_migration_boundary(monkeypatch,tmp_path):
     with pytest.raises(g.Stop,match="Old memory ceiling changed"):o.expected_boundary(old,p)
     p["memory_upgrade_from_mib"]=2048
     with pytest.raises(g.Stop,match="Invalid memory migration"):o.validate(p)
+
+
+def test_stop_grace_migration_is_explicit_and_checked(monkeypatch,tmp_path):
+    p,plan,current,calls,fault,extras,put=fixture(monkeypatch,tmp_path,"stopped")
+    co=g.ROOT/"compose.yaml"
+    original=co.read_text()
+    p["stop_timeout_from"]=None
+    o.validate(p)
+    target,guard=o.target_texts(p)
+    assert target.count("stop_grace_period: 55s")==1
+    p["target_compose_sha256"]=g.digest(put(tmp_path/"target-compose",target))
+    assert o.render(p)[0]==target
+    put(co,original+"    stop_grace_period: 90s\n")
+    with pytest.raises(g.Stop,match="Unexpected existing stop grace"):
+        o.target_texts(p)
+    put(co,original)
+    p["stop_timeout_from"]=20
+    with pytest.raises(g.Stop,match="Invalid stop grace"):
+        o.validate(p)
+    p["stop_timeout_from"]=None
+    current["c"]["Config"]["StopTimeout"]=10
+    with pytest.raises(g.Stop,match="Old stop grace period changed"):
+        o.preflight(p)
+    current["c"]["Config"].pop("StopTimeout")
+    put(plan,json.dumps(p))
+    o.stage(plan)
+    assert current["c"]["Config"]["StopTimeout"]==55
+    assert current["c"]["State"]["Running"] is False
+    current["c"]["Config"]["StopTimeout"]=10
+    with pytest.raises(g.Stop,match="Wrong candidate stop grace period"):
+        o.staged_candidate(p)

@@ -103,3 +103,7 @@ It records the prior failed phase and journal hash, never clears the journal,
 never starts a container, and never changes data. A separately approved
 activation plan is still required. Any drift or evidence of a previous start
 refuses this recovery path.
+
+## Explicit shutdown budget and memory migration
+
+For a stopped upgrade to v0.9.0-rc1, the draft options `--stop-grace-upgrade` and `--memory-upgrade` bind the existing exact container stop timeout and memory limit to the reviewed plan. The supported stop-timeout migration is from an unspecified Docker default or an explicitly configured 10 seconds to 55 seconds. The memory migration continues to use the qualified 1536 MiB target. Target Compose content remains hash-pinned. Staging and activation verify the new stop timeout separately, preserving historical boundary-hash compatibility. Neither option authorizes a pending-journal reset, nor does it relax recovery, containment, approval or activation requirements. The previous journal must be resolved through its own reviewed procedure before drafting another upgrade.
