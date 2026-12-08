@@ -73,7 +73,7 @@ async def main():
                             bookmarks[:]=[x for x in bookmarks if x["url"]!=data["url"]]
                     await request.fulfill(json=bookmarks)
                 elif path == "/api/diagnostics":
-                    await request.fulfill(json={"version":"0.8.1","browser_ready":True,"render_mode":"headless",
+                    await request.fulfill(json={"version":"0.9.0-rc1","browser_ready":True,"render_mode":"headless",
                         "memory_current":100000000,"memory_max":1610612736,"pids_current":150,"pids_max":256,
                         "last_authenticated_mcp_seconds":3})
                 elif path == "/api/command":
