@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import hmac
 import os
+import time
 from pathlib import Path
 from typing_extensions import TypedDict
 
@@ -18,13 +19,17 @@ from .request_limits import BoundedRequestBody
 from .security import check_configuration, issue_session, require_ui, require_mcp
 from .pairing import pairing, LIFETIME_SECONDS
 from .passkeys import router as passkey_router, set_recovery_cookie
-from . import ai_policy
+from . import ai_policy, maintenance
 from .manual_control import ManualControl
 from .privacy import PrivacyLatch
 manual = ManualControl(PrivacyLatch(), PrivacyLatch('intervention_mode'))
 
 controller = BrowserController()
 STATIC = Path(__file__).parent / "static"
+last_mcp_activity = None
+
+def diagnostic_state():
+    return maintenance.diagnostics(controller.ready(), os.getenv("STARS_BROWSER_RENDER_MODE", "headless"), last_mcp_activity)
 
 class ControlState(TypedDict):
     ai_paused: bool
@@ -90,9 +95,15 @@ def build_mcp():
 
     @mcp.tool()
     @manual.mcp_read
-    async def browser_status() -> dict:
-        """List browser tabs and the active URL/title."""
-        return {**await controller.status(), **manual.status()}
+    async def browser_status(details: bool = False) -> dict:
+        """List tabs and current URL/title; optional bounded read-only page inspection and diagnostics."""
+        result = {**await controller.status(), **manual.status()}
+        if details:
+            result["diagnostics"] = diagnostic_state()
+            result["readiness"] = await controller.page_readiness()
+            result["elements"] = await controller.elements()
+            result["bookmarks"] = maintenance.bookmarks()
+        return result
 
     @mcp.tool()
     @manual.mcp_mutation
@@ -244,6 +255,7 @@ app.add_middleware(BoundedRequestBody)
 
 @app.middleware("http")
 async def perimeter(request: Request, call_next):
+    global last_mcp_activity
     host=request.headers.get("host","").split(":")[0].lower()
     allowed=os.environ.get("STARS_BROWSER_ALLOWED_HOST","").lower()
     if not allowed or host not in {allowed,"127.0.0.1","localhost"}:
@@ -251,6 +263,7 @@ async def perimeter(request: Request, call_next):
     if request.url.path.startswith("/mcp"):
         try: require_mcp(request)
         except HTTPException as exc: return JSONResponse({"error":exc.detail},status_code=exc.status_code)
+        last_mcp_activity = time.monotonic()
     return await call_next(request)
 
 app.mount("/mcp",mcp.streamable_http_app())
@@ -258,7 +271,7 @@ app.include_router(passkey_router)
 
 @app.get("/healthz")
 async def healthz():
-    return {"service":"stars-cloud-browser","ready":controller.context is not None}
+    return {"service":"stars-cloud-browser","ready":controller.ready()}
 
 @app.get("/login")
 async def login_page():
@@ -381,6 +394,7 @@ async def live_view(request: Request, fps: int = 2):
         await stream_gate.acquire()
 
     async def frames():
+        dedup = maintenance.FrameDeduplicator()
         try:
             while not await request.is_disconnected():
                 started = asyncio.get_running_loop().time()
@@ -391,8 +405,9 @@ async def live_view(request: Request, fps: int = 2):
                         picture = await controller.screenshot("jpeg")
                 except Exception:
                     break
-                yield (b"--starsframe\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                       + str(len(picture)).encode() + b"\r\n\r\n" + picture + b"\r\n")
+                if dedup.should_send(picture, asyncio.get_running_loop().time()):
+                    yield (b"--starsframe\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                           + str(len(picture)).encode() + b"\r\n\r\n" + picture + b"\r\n")
                 await asyncio.sleep(max(0.02, 1 / fps - (asyncio.get_running_loop().time() - started)))
         finally:
             stream_gate.release()
@@ -464,6 +479,51 @@ def check_private_viewer(request: Request):
     except PermissionError as exc:
         raise HTTPException(409, str(exc)) from None
 
+@app.get("/api/diagnostics", dependencies=[Depends(require_ui)])
+async def viewer_diagnostics(request: Request):
+    async with manual.lock:
+        require_ui(request)
+        check_private_viewer(request)
+        return JSONResponse(diagnostic_state(),headers={"Cache-Control":"no-store"})
+
+
+@app.get("/api/bookmarks", dependencies=[Depends(require_ui)])
+async def viewer_bookmarks(request: Request):
+    async with manual.lock:
+        require_ui(request)
+        check_private_viewer(request)
+        if manual.private():
+            raise HTTPException(409,"Bookmarks unavailable during private handoff")
+        return JSONResponse(maintenance.bookmarks(),headers={"Cache-Control":"no-store"})
+
+
+class BookmarkCommand(BaseModel):
+    action: str
+    url: str
+    title: str = ""
+
+
+@app.post("/api/bookmarks", dependencies=[Depends(require_ui)])
+async def edit_bookmarks(cmd: BookmarkCommand, request: Request):
+    async with manual.lock:
+        require_ui(request)
+        check_private_viewer(request)
+        if manual.private():
+            raise HTTPException(409,"Bookmarks unavailable during private handoff")
+        try:
+            if len(cmd.url)>2048 or len(cmd.title)>100:
+                raise ValueError("Bookmark input too long")
+            if cmd.action=="save":
+                result=maintenance.save_bookmark(cmd.url,cmd.title)
+            elif cmd.action=="remove":
+                result=maintenance.remove_bookmark(cmd.url)
+            else:
+                raise ValueError("Invalid bookmark action")
+        except ValueError as exc:
+            raise HTTPException(400,str(exc)) from None
+        return JSONResponse(result,headers={"Cache-Control":"no-store"})
+
+
 @app.get("/api/status",dependencies=[Depends(require_ui)])
 async def status(request: Request):
     session = request.cookies.get("stars_browser_session", "")
@@ -519,5 +579,14 @@ async def command(cmd:Command, request: Request):
             if manual.active() and not manual.owns(session):
                 raise HTTPException(409, "Another viewer holds manual control")
             return await perform(cmd)
-    except (ValueError,TimeoutError) as exc:
-        raise HTTPException(status_code=400,detail=str(exc)) from exc
+    except TimeoutError:
+        return JSONResponse({"error":"navigation_timeout","detail":"Browser operation timed out"},status_code=504)
+    except ValueError as exc:
+        return JSONResponse({"error":"invalid_request","detail":str(exc)},status_code=400)
+    except Exception as exc:
+        from playwright.async_api import Error, TimeoutError as PlaywrightTimeout
+        if isinstance(exc,PlaywrightTimeout):
+            return JSONResponse({"error":"browser_timeout","detail":"Browser operation timed out"},status_code=504)
+        if isinstance(exc,Error):
+            return JSONResponse({"error":"browser_operation_failed","detail":"Browser operation failed; check the address or page"},status_code=502)
+        raise

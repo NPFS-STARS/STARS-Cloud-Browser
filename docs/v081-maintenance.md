@@ -1,0 +1,7 @@
+# v0.8.1 maintenance work (candidate, not production)
+
+Includes PR23 preview/download/form-label corrections and PR24 HTTPS address entry/tab-mode fixes. This batch adds bounded read-only combined inspection via optional browser_status(details=true), unique ID selectors where available (not persistent element handles), document ready-state observation, per-stream hash-based JPEG deduplication with heartbeat, explicit DuckDuckGo search, user-saved shared bookmarks (query/fragment stripped), resource and last authenticated MCP activity diagnostics, and closed-context readiness. Existing MCP names, default status payload, token separation, privacy/owner checks, confinement, limits and destination validation remain.
+
+No automatic replay, no arbitrary script or multi-action mutation batch. The diagnostics show last observed authenticated MCP activity, not tunnel health. Search sends text only after explicit confirmation. Bookmarks are stored in the existing protected SQLite volume; no writes during private handoff. Do not bookmark secret-bearing paths. Do not assume a page is interactable merely because document.readyState is complete. Selectors can still become stale when a page changes.
+
+Still to qualify: physical phone preview, exact release artifact, prolonged endurance, safe crash/restart policy and startup-guard integration, explicit external tunnel diagnostics. A new source revision requires independent release review; retain existing working production image. No release approval or deployment is implied by these changes.
