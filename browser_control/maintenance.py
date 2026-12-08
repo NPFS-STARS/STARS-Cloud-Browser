@@ -103,3 +103,25 @@ class OperationMetrics:
 
     def summary(self):
         return {key:dict(row) for key,row in self.rows.items()}
+
+
+class MemoryTrend:
+    """Bounded process-local cgroup samples; advisory growth, not a leak verdict."""
+    def __init__(self):
+        from collections import deque
+        self.samples=deque(maxlen=120)
+
+    def observe(self, used):
+        if type(used) is int and used>=0:
+            self.samples.append(used)
+
+    def summary(self):
+        values=list(self.samples)
+        # Compare means of the earliest/latest 10 samples after at least
+        # ten minutes of observations. Browser workload is not normalized.
+        growth=None
+        if len(values)>=20:
+            growth=(sum(values[-10:])-sum(values[:10]))//10
+        return {"samples":len(values),"interval_seconds":30,
+                "growth_bytes":growth,"growth_warning":growth is not None and growth>=128*1024*1024,
+                "scope":"advisory container memory trend, not proof of a leak"}

@@ -67,3 +67,28 @@ def test_metrics_bounded_and_copy(monkeypatch):
     row["count"]=0
     assert m.summary()["navigate"]["count"]==2
     with pytest.raises(ValueError):m.record("arbitrary",0,True)
+
+
+def test_checkpoint_limits_and_persistence(tmp_path,monkeypatch):
+    from browser_control import checkpoints
+    tmp_path.chmod(0o700)
+    monkeypatch.setenv("STARS_BROWSER_PASSKEY_DB",str(tmp_path/"credentials.sqlite3"))
+    assert checkpoints.list_saved()==[]
+    rows=checkpoints.save("Research",["https://example.org/article?q=private#anchor","https://example.org/article"])
+    assert rows[0]["urls"]==["https://example.org/article"]
+    assert checkpoints.list_saved()==rows
+    for invalid in ("http://127.0.0.1","https://user:password@example.org/","file:///tmp/private"):
+        with pytest.raises(ValueError):checkpoints.save("Bad",[invalid])
+    for n in range(7):checkpoints.save(str(n),["https://example.org/"])
+    with pytest.raises(ValueError,match="limit"):checkpoints.save("Extra",["https://example.org/"])
+    assert len(checkpoints.remove(rows[0]["id"]))==7
+
+
+def test_memory_trend_is_bounded_and_advisory():
+    trend=maintenance.MemoryTrend()
+    for n in range(10):trend.observe(100*1024*1024)
+    assert trend.summary()["growth_bytes"] is None
+    for n in range(10):trend.observe(250*1024*1024)
+    assert trend.summary()["growth_warning"]
+    for n in range(200):trend.observe(250*1024*1024)
+    assert trend.summary()["samples"]==120 and not trend.summary()["growth_warning"]

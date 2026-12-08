@@ -159,7 +159,7 @@ jobs:
             --tmpfs /home/browser/.cache:size=64m,uid=10001,gid=10001,mode=0700,nosuid,nodev \
             -e STARS_BROWSER_OFFLINE_SMOKE=1 \
             -e STARS_BROWSER_RENDER_MODE=headless \
-            -e STARS_BROWSER_ENDURANCE_CYCLES=60 \
+            -e STARS_BROWSER_ENDURANCE_CYCLES=120 \
             -e STARS_BROWSER_CHROMIUM_SANDBOX=1 \
             --entrypoint python stars-ai-first-test -m browser_control.endurance
       - name: Bounded offline graphical Chromium endurance

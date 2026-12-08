@@ -29,14 +29,15 @@ async def main():
     if os.environ.get("STARS_BROWSER_OFFLINE_SMOKE") != "1":
         raise RuntimeError("Run only in a disposable offline container")
     cycles=int(os.getenv("STARS_BROWSER_ENDURANCE_CYCLES","60"))
-    if not 1 <= cycles <= 120:
+    if not 1 <= cycles <= 600:
         raise ValueError("Endurance cycle count outside bounds")
     b=BrowserController()
     await b.start()
     try:
         before=limits()
         t=time.monotonic()
-        print("ENDURANCE_MEMORY_START",json.dumps(memory_breakdown(),sort_keys=True),flush=True)
+        initial=memory_breakdown()
+        print("ENDURANCE_MEMORY_START",json.dumps(initial,sort_keys=True),flush=True)
         for i in range(cycles):
             await b.tab_new()
             await b._page().set_content("<title>Endurance fixture</title><p>Offline test</p>")
@@ -48,6 +49,10 @@ async def main():
         after=limits()
         for filename, keys in (("memory.events",("max","oom","oom_kill")),("pids.events",("max",))):
             assert all(after[filename][key]==before[filename][key] for key in keys), filename
+        final=memory_breakdown()
+        print("ENDURANCE_MEMORY_DELTA",json.dumps({"current_delta":final["current"]-initial["current"],
+            "anon_delta":final["anon"]-initial["anon"] if final["anon"] is not None and initial["anon"] is not None else None,
+            "peak":final["peak"]},sort_keys=True),flush=True)
         print("STARS_ENDURANCE_OK",cycles,round(time.monotonic()-t,2),"seconds")
     finally:
         await b.stop()
