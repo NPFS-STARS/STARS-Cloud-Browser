@@ -182,13 +182,9 @@ sudo python3 security/firewall.py --check
 
 **Stop here if either firewall command fails.** Do not start Chromium until the policy exists and the new bridge is isolated. Docker's firewall/port-publishing rules can bypass assumptions based only on UFW. For details, see [Docker packet filtering](https://docs.docker.com/engine/network/packet-filtering-firewalls/) and [port publishing](https://docs.docker.com/engine/network/port-publishing/).
 
-Once the egress rules have been reviewed and tested, exercise Chromium sandboxing in a temporary container while the main service is stopped:
+Before starting the main service, qualify the exact locally reviewed image using the [isolated installation and recovery checklist](INSTALLATION_PREFLIGHT.md). The canonical smoke runs `browser_control.diag` with disposable tmpfs storage, no network, the reviewed seccomp profile, and no production volumes or credentials. Do not use a Compose one-off container for this probe: Compose can inherit persistent volumes and production environment values.
 
-~~~bash
-sudo docker compose run --rm --no-deps browser python -m browser_control.diag
-~~~
-
-Expected outcome: `STARS_BROWSER_CHROMIUM_SMOKE_OK`. If you encounter `No usable sandbox`, check the distro's user-namespace settings and the scoped seccomp profile; **do not** substitute `--no-sandbox`.
+Expected outcome: `STARS_BROWSER_CHROMIUM_SMOKE_OK` and a successful process exit. A bare Chromium launch with a read-only root is not equivalent; its writable XDG paths must be present. If Crashpad, sandbox or AppArmor errors occur, follow the checklist and stop on any unresolved denial.
 
 Then start the isolated service:
 
@@ -198,7 +194,7 @@ sudo docker compose ps
 curl --fail --silent --show-error http://127.0.0.1:8811/healthz
 ~~~
 
-Expected health response: `{"service":"stars-cloud-browser","ready":true}`. Check that `docker compose ps` publishes only `127.0.0.1:8811->8811/tcp`.
+Expected health response: `{"service":"stars-cloud-browser","ready":true}`. Allow the configured 90-second Docker health start period before deciding a launch has failed; verify the readiness field, not only an HTTP status or running process. Check that `docker compose ps` publishes only `127.0.0.1:8811->8811/tcp`.
 
 ### Essential egress denial tests
 
@@ -219,7 +215,7 @@ The result must **not** be zero. Test additional destinations meaningful for you
 Before using the reference guard on another host, update its locally built image pin based on:
 
 ~~~bash
-sudo docker image inspect stars-cloud-browser:0.4.1-local --format '{{.Id}}'
+sudo docker image inspect REVIEWED_LOCAL_TAG --format '{{.Id}}'
 sha256sum security/seccomp_profile.json
 ~~~
 
@@ -344,6 +340,9 @@ A VPS provider can potentially access or snapshot its underlying storage. A comp
 | Login rejected / 401 | UI vs MCP credential; browser session cookie; hostname | Use the UI secret at `/login`; don't reveal secrets in chat |
 | Browser responds 421 / host rejected | `STARS_BROWSER_ALLOWED_HOST` | Use exact VPS MagicDNS hostname, not an IP or unrelated public domain |
 | Chromium says "No usable sandbox" | Kernel user namespaces, seccomp/AppArmor, UID/caps | Use reviewed sandbox support; **never disable sandbox** for a quick fix |
+| Crashpad says `--database is required` | Writable XDG configuration/cache paths, profile mount ownership, omitted smoke mounts | Use the canonical isolated smoke; never make the root writable to conceal the error |
+| Docker socket permission denied | Existing operator authorization | Use authorized `sudo docker` if granted; do not chmod the socket or change group membership as an incidental fix |
+| Restored Chromium never becomes ready | Health command, readiness deadline, exclusive profile ownership, stale singleton artifacts | Rehearse on an isolated restored copy; compare to the original checkpoint and preserve production files |
 | Firewall check fails | Docker chain, subnet conflict, policy ordering, host-input reply | Stop browser startup and restore known-good policy |
 | Container fails after reboot | Docker startup ordering vs firewall; stale image pin | Validate firewall-first guard and image digest; do not enable blind Docker auto-restart |
 | MCP returns 401 | Separate MCP token / tunnel header | Diagnose credentials locally without pasting or logging them |

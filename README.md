@@ -8,7 +8,7 @@ The app is an independently operated STARS component. **It is not STARS Commande
 
 ## Updating an existing installation
 
-Follow the [SSH upgrade and guarded rollback sequence](docs/SETUP_AND_SECURITY.md#14a-updating-an-existing-installation-from-ssh). Do not use the fresh-install commands to upgrade a running service. The candidate must pass exact-artifact acceptance before cutover.
+Start with the [installation and recovery preflight](docs/INSTALLATION_PREFLIGHT.md). Follow the [SSH upgrade and guarded rollback sequence](docs/SETUP_AND_SECURITY.md#14a-updating-an-existing-installation-from-ssh). Do not use the fresh-install commands to upgrade a running service. The candidate must pass exact-artifact acceptance before cutover.
 
 **v0.9.0-rc1 is the feature-frozen release candidate, not a production release.** See [release candidate scope and gates](docs/v090-rc1-release.md) and [v0.8.1 maintenance history](docs/v081-maintenance.md). See the [AI-first design and qualification history](docs/v080-ai-first.md) and [RC1 preparation checklist](docs/v080-rc1-release.md). The current live version is not implied by this source branch. Chromium is the default; official Chrome is an optional local build. Firefox, WebRTC and audio are deferred.
 
@@ -50,8 +50,8 @@ Only Tailscale Serve exposes the phone viewer. **Do not publish the container di
 1. Install Docker Engine + Compose, Python 3, Tailscale, and host `iptables` with a `DOCKER-USER` chain. Inspect the security rules before deployment; this source contains **reference-VPS-specific networking parameters**.
 2. Copy `.env.example` to `.env`. Generate **two different random secrets** (40+ characters); keep file mode `0600`. Configure your actual private Tailscale hostname. Never commit this file.
 3. Inspect `security/firewall.py`, `security/seccomp_profile.json` and `compose.yaml` for your host. Chromium's sandbox remains **enabled**; the narrowly scoped seccomp profile supports its user namespaces and chroot.
-4. Build with `docker compose build`. Create the container/network but **do not let Docker auto-start it before firewall policy is applied**. Install firewall rules using `python3 security/firewall.py --apply`, then `docker compose up -d --no-build`. On the reference VPS a firewall-first scheduler uses `security/startup_guard.py` after boot.
-5. Confirm `http://127.0.0.1:8811/healthz` locally, verify denial of access to private, metadata, Tailnet, LAN and host addresses from **inside** the browser bridge, and confirm the ordinary public HTTPS and DNS path. Run `pytest -q` in a suitable Python test environment.
+4. Build with `docker compose build`. Create the container/network but **do not let Docker auto-start it before firewall policy is applied**. Install firewall rules using `python3 security/firewall.py --apply`, then complete the isolated smoke in step 5 before starting the service. On the reference VPS a firewall-first scheduler uses `security/startup_guard.py` after boot.
+5. Complete the [disposable exact-image smoke](docs/INSTALLATION_PREFLIGHT.md) before starting the service; verify `http://127.0.0.1:8811/healthz` reports readiness after startup, verify denial of access to private, metadata, Tailnet, LAN and host addresses from **inside** the browser bridge, and confirm the ordinary public HTTPS and DNS path. Run `pytest -q` in a suitable Python test environment.
 6. Configure *Tailscale Serve* to proxy a **new tailnet-only HTTPS port** to `http://127.0.0.1:8811`. Do not overwrite existing Serve routes.
 7. For ChatGPT controls, use a **dedicated Secure MCP Tunnel** identity. See `tunnel/README.md` for a template and the protected credential-file boundary. Actual runtime credentials/tunnel ID must never be committed or reused from Commander.
 
