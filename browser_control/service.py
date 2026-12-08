@@ -103,7 +103,7 @@ def build_mcp():
         if details:
             result["diagnostics"] = diagnostic_state()
             result["readiness"] = await controller.page_readiness()
-            result["elements"] = await controller.elements()
+            result["elements"] = await controller.elements(references=True,epoch=manual.epoch)
             result["bookmarks"] = maintenance.bookmarks()
         return result
 
@@ -133,15 +133,17 @@ def build_mcp():
 
     @mcp.tool()
     @manual.mcp_read
-    async def browser_elements() -> list[dict]:
-        """List visible interactive elements with labels and click selectors; never returns input values."""
-        return await controller.elements()
+    async def browser_elements(references: bool = False) -> list[dict]:
+        """List visible interactive controls; optional short-lived exact references, never input values."""
+        return await controller.elements(references=True,epoch=manual.epoch) if references else await controller.elements()
 
     @mcp.tool()
     @manual.mcp_mutation
     async def browser_click(selector: str) -> dict:
         """Click an element using its CSS selector. Requires appropriate user authorization for consequential website actions."""
         controller.require_mcp_write()
+        if selector.startswith("ref:"):
+            return {"url":await controller.click(selector=selector,epoch=manual.epoch)}
         return await perform(Command(op="click",selector=selector))
 
     @mcp.tool()
@@ -149,6 +151,8 @@ def build_mcp():
     async def browser_type(text: str, selector: str | None = None) -> dict:
         """Type into the focused element or fill a CSS selector."""
         controller.require_mcp_write()
+        if selector and selector.startswith("ref:"):
+            return {"url":await controller.type_text(text,selector,epoch=manual.epoch)}
         return await perform(Command(op="type",text=text,selector=selector))
 
     @mcp.tool()

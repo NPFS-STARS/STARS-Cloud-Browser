@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import secrets
 import time
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ class BrowserController:
         self.transfers = TransferStore()
         self.backend = None
         self.context_closed = False
+        self.element_refs = {}
 
     async def start(self) -> None:
         from playwright.async_api import async_playwright
@@ -79,6 +81,7 @@ class BrowserController:
         """Neutral handoff: close all sensitive tabs before resuming AI.
         Website cookies remain in the explicitly shared profile."""
         async with self.lock:
+            await self._clear_element_refs()
             old = list(self.context.pages)
             await self.context.new_page()
             for page in old:
@@ -92,6 +95,7 @@ class BrowserController:
             self.view_mode = "desktop"
 
     async def stop(self) -> None:
+        await self._clear_element_refs()
         if self.context:
             await self.context.close()
         if self.playwright:
@@ -222,14 +226,37 @@ class BrowserController:
             self.view_mode = mode
             return dims
 
-    async def elements(self) -> list[dict[str, Any]]:
-        """Read a short, value-free list of visible interactive DOM elements."""
-        async with self.lock:
-            return await self._page().evaluate("""() => {
+    async def _clear_element_refs(self):
+        previous, self.element_refs = self.element_refs, {}
+        if previous:
+            try:
+                await asyncio.wait_for(asyncio.gather(
+                    *(entry[3].dispose() for entry in previous.values()),
+                    return_exceptions=True), timeout=2)
+            except asyncio.TimeoutError:
+                pass  # Invalidated handles are never reused.
+
+    async def _referenced_element(self, selector, page, epoch):
+        from playwright.async_api import Error
+        entry = self.element_refs.get(selector)
+        if epoch is None or not entry or entry[0] is not page or entry[1] != page.url or entry[2] != epoch or time.monotonic() >= entry[4]:
+            raise ValueError("Stale element reference; inspect the page again")
+        try:
+            attached = await asyncio.wait_for(entry[3].evaluate(
+                "el => el.isConnected && el.ownerDocument === document"), timeout=2)
+        except (Error, asyncio.TimeoutError):
+            attached = False
+        if not attached:
+            raise ValueError("Stale element reference; inspect the page again")
+        return entry[3]
+
+    async def elements(self, references: bool = False, epoch: int | None = None) -> list[dict[str, Any]]:
+        """Read bounded visible DOM metadata, optionally retaining exact element handles."""
+        script = """(retain = false) => {
               const nodes = Array.from(document.querySelectorAll(
                 'a,button,input,select,textarea,[role="button"],[role="link"]')).slice(0,160);
               return nodes.filter(el => el.getClientRects().length &&
-                getComputedStyle(el).visibility !== 'hidden').slice(0,80).map(el => {
+                getComputedStyle(el).visibility !== 'hidden').slice(0,retain ? 16 : 80).map(el => {
                 let cur=el, parts=[];
                 for(let depth=0; cur && cur.nodeType===1 && depth<9; depth++,cur=cur.parentElement){
                   const tag=cur.tagName.toLowerCase();
@@ -250,15 +277,52 @@ class BrowserController:
                   .slice(0,8).map(id => textOnly(document.getElementById(id))).join(' ').trim();
                 const associated = Array.from(el.labels || []).slice(0,8)
                   .map(textOnly).join(' ').trim();
-                return {tag:el.tagName.toLowerCase(), role:(el.getAttribute('role')||'').slice(0,32),
+                const data = {tag:el.tagName.toLowerCase(), role:(el.getAttribute('role')||'').slice(0,32),
                   label:(referenced||el.getAttribute('aria-label')||associated||
                     el.getAttribute('placeholder')||textOnly(el)||el.getAttribute('alt')||'')
                     .trim().replace(/\\s+/g,' ').slice(0,100),
                   selector:(el.id && el.id.length <= 80 &&
                     document.querySelectorAll('#'+CSS.escape(el.id)).length === 1
                     ? '#'+CSS.escape(el.id) : parts.join(' > ')).slice(0,360)};
+                return retain ? {node:el,data} : data;
               });
-            }""")
+            }"""
+        async with self.lock:
+            page = self._page()
+            if not references:
+                return await page.evaluate(script)
+            if epoch is None:
+                raise ValueError("Element references require an authorized inspection")
+            await self._clear_element_refs()
+            url = page.url
+            batch = await asyncio.wait_for(page.evaluate_handle(script, True), timeout=3)
+            try:
+                async def retain_handles():
+                    rows = await batch.evaluate("items => items.map(item => item.data)")
+                    if len(rows) > 16:
+                        raise RuntimeError("Reference limit exceeded")
+                    for i, row in enumerate(rows):
+                        item = await batch.get_property(str(i))
+                        try:
+                            handle = await item.get_property("node")
+                        finally:
+                            await item.dispose()
+                        element = handle.as_element()
+                        if element is None:
+                            await handle.dispose()
+                            continue
+                        ref = "ref:" + secrets.token_hex(16)
+                        self.element_refs[ref] = (page,url,epoch,element,time.monotonic()+120)
+                        row["reference"] = ref
+                    if page.url != url:
+                        raise ValueError("Page changed during inspection")
+                    return rows
+                return await asyncio.wait_for(retain_handles(), timeout=5)
+            except BaseException:
+                await self._clear_element_refs()
+                raise
+            finally:
+                await batch.dispose()
 
     async def attach_file(self, ident: str, selector: str = "input[type=file]") -> str:
         rec = await self.transfers.get(ident, direction="upload")
@@ -269,11 +333,12 @@ class BrowserController:
             await page.locator(selector).first.set_input_files(str(rec.path), timeout=15000)
             return page.url
 
-    async def click(self, x: float | None = None, y: float | None = None, selector: str | None = None) -> str:
+    async def click(self, x: float | None = None, y: float | None = None, selector: str | None = None, epoch: int | None = None) -> str:
         async with self.lock:
             page = self._page()
             if selector:
-                await page.locator(selector).first.click(timeout=15000)
+                target = await self._referenced_element(selector,page,epoch) if selector.startswith("ref:") else page.locator(selector).first
+                await target.click(timeout=15000)
             elif x is not None and y is not None:
                 view = page.viewport_size or {"width": self.width, "height": self.height}
                 if not 0 <= x < view["width"] or not 0 <= y < view["height"]:
@@ -283,13 +348,14 @@ class BrowserController:
                 raise ValueError("Provide a selector or in-bounds viewport coordinates")
             return page.url
 
-    async def type_text(self, text: str, selector: str | None = None) -> str:
+    async def type_text(self, text: str, selector: str | None = None, epoch: int | None = None) -> str:
         if len(text) > 5000:
             raise ValueError("Text exceeds 5000 characters")
         async with self.lock:
             page = self._page()
             if selector:
-                await page.locator(selector).first.fill(text, timeout=15000)
+                target = await self._referenced_element(selector,page,epoch) if selector.startswith("ref:") else page.locator(selector).first
+                await target.fill(text, timeout=15000)
             else:
                 await page.keyboard.insert_text(text)
             return page.url
