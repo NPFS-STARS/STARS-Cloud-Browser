@@ -17,3 +17,7 @@ Optional element inspection retains at most 16 browser-native handles for 120 se
 ## Viewer polish after the v0.8.1 qualified baseline
 
 Follow-up candidate: bounded status request timeout, stale-response epoch checks across owner handoff and visibility transitions, clearing visible private data on disconnect/release, rejecting coordinate input until an image has loaded with matching viewport dimensions, preview reset on tab/address/viewport changes, single local navigation/control operation at a time, compact mobile search row and bookmark layout. These viewer checks reduce stale-image mistakes but do not make arbitrary website actions transactional; server permissions remain authoritative. No changes to container privileges, network, or authentication.
+
+## Repeatable viewer and memory regression
+
+The offline `viewer_smoke` module exercises real Chromium/Chrome against synthetic same-origin UI fixtures, blocks all external requests, and checks frame dimensions, MJPEG fallback, mobile layout, explicit bookmarks/search, diagnostics, privacy and disconnect cleanup. It is required before candidate export in CI. Endurance now records cgroup current/peak and anonymous/file/shared/kernel memory at fixed intervals to distinguish cached pages from resident browser allocations. No limit increase or memory-optimization claim is implied by this instrumentation. Physical-phone and production network acceptance are separate.

@@ -131,6 +131,21 @@ jobs:
             -e STARS_BROWSER_CHROMIUM_SANDBOX=1 \
             -e STARS_BROWSER_UNATTENDED_AI=0 \
             --entrypoint python stars-ai-first-test -c "$probe"
+      - name: Offline real-browser mobile viewer acceptance
+        env:
+          EXECUTABLE: ${{ matrix.executable }}
+        run: |
+          docker run --rm --network none --read-only --init \
+            --user 10001:10001 --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --security-opt seccomp=security/seccomp_profile.json \
+            --memory 1200m --cpus 1.25 --pids-limit 256 --shm-size 256m \
+            --tmpfs /tmp:size=192m,mode=1777,nosuid,nodev \
+            --tmpfs /data/profile:size=128m,uid=10001,gid=10001,mode=0700,nosuid,nodev \
+            --tmpfs /home/browser/.cache:size=64m,uid=10001,gid=10001,mode=0700,nosuid,nodev \
+            -e STARS_BROWSER_OFFLINE_SMOKE=1 \
+            -e STARS_BROWSER_EXECUTABLE="$EXECUTABLE" \
+            --entrypoint python stars-ai-first-test -m browser_control.viewer_smoke
       - name: Bounded offline Chromium endurance
         if: matrix.engine == 'chromium'
         run: |
