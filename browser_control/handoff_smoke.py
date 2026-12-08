@@ -48,10 +48,13 @@ async def main():
         rows = await tool("browser_elements").fn(references=True)
         live_reference = next(e["reference"] for e in rows if e["label"] == "Initial")
         assert live_reference != reference
-        await page.set_content('<p>Visible needle</p><input value="SECRET_TEST"><textarea>PRIVATE_TEST</textarea>'
+        await page.set_content('<title>Research fixture</title><main><h1>Fixture heading</h1><nav>Navigation clutter</nav><p>Visible needle</p></main><input value="SECRET_TEST"><textarea>PRIVATE_TEST</textarea>'
                                '<div hidden>Hidden needle</div><div style="opacity:0">Transparent needle</div>'
                                '<table><tr><th>Name</th><td>Value<table><tr><td>Nested data</td></tr></table></td></tr></table>')
-        observed=await tool("browser_status").fn(query="needle",tables=True,detect_change=True)
+        observed=await tool("browser_status").fn(query="needle",tables=True,detect_change=True,research=True,capabilities=True)
+        assert observed["capabilities"]["research"]
+        assert not observed["capabilities"]["pdf_text_parser"]
+        assert (await tool("browser_status").fn(wait_ms=100))["readiness"]["document_state"] in ("interactive","complete")
         inspection=observed["inspection"]
         assert len(inspection["matches"])==1 and "Visible needle" in inspection["matches"][0]
         assert "Hidden needle" not in str(inspection) and "PRIVATE_TEST" not in str(inspection) and "SECRET_TEST" not in str(inspection)
@@ -60,6 +63,13 @@ async def main():
         assert len(inspection["tables"])==1
         assert "Transparent needle" not in str(inspection)
         assert inspection["search_complete"]
+        research=inspection["research"]
+        assert research["source_url"]==page.url and research["page_title"]=="Research fixture"
+        assert research["outline"][0]["text"]=="Fixture heading"
+        assert "Visible needle" in research["reader"]["text"]
+        assert "Navigation clutter" not in research["reader"]["text"]
+        assert research["supporting_excerpts"]==inspection["matches"]
+        assert research["content_trust"]=="untrusted_page_data"
         repeat=await tool("browser_status").fn(page_digest=inspection["page_text_digest"])
         assert repeat["inspection"]["text_changed"] is False
         await page.locator("p").evaluate("el => el.textContent='Changed fixture'")

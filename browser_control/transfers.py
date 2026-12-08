@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import gzip
+import hashlib
 import os
 import re
 import secrets
@@ -37,11 +39,13 @@ class Record:
     created: float
     state: str = 'ready'
     error: str = ''
+    sha256: str | None = None
 
     def summary(self) -> dict[str, Any]:
         return {"id": self.id, "name": self.name, "size": self.size,
                 "direction": self.direction, "state": self.state,
-                "created": int(self.created), "error": self.error}
+                "created": int(self.created), "error": self.error,
+                "sha256": self.sha256}
 
 
 class TransferStore:
@@ -185,6 +189,8 @@ class TransferStore:
             size = rec.path.stat().st_size
             async with self.lock:
                 self._reserve(size)
+                with rec.path.open('rb') as f:
+                    rec.sha256 = hashlib.file_digest(f,'sha256').hexdigest()
                 rec.size = size
                 rec.state = 'ready'
         except asyncio.CancelledError:
@@ -221,16 +227,24 @@ class TransferStore:
                 raise ValueError('File not available')
             return rec
 
-    async def read_chunk(self, ident: str, offset: int = 0) -> dict[str, Any]:
+    async def read_chunk(self, ident: str, offset: int = 0, compress: bool = False) -> dict[str, Any]:
         rec = await self.get(ident, direction='download')
         if not isinstance(offset, int) or offset < 0 or offset > rec.size:
             raise ValueError('Invalid offset')
         with rec.path.open('rb') as f:
             f.seek(offset)
             data = f.read(MAX_MCP_BYTES)
+        payload=data
+        encoding="identity"
+        if compress:
+            packed=gzip.compress(data,compresslevel=3,mtime=0)
+            if len(packed)<len(data):
+                payload,encoding=packed,"gzip"
         return {"id": ident, "name": rec.name, "size": rec.size,
                 "offset": offset, "next_offset": offset+len(data),
-                "data_base64": base64.b64encode(data).decode('ascii'),
+                "data_base64": base64.b64encode(payload).decode('ascii'),
+                "encoding":encoding,"chunk_sha256":hashlib.sha256(data).hexdigest(),
+                "file_sha256":rec.sha256,"uncompressed_size":len(data),
                 "eof": offset + len(data) >= rec.size}
 
     async def remove(self, ident: str) -> None:

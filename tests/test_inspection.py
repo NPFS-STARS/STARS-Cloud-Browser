@@ -20,3 +20,18 @@ def test_partial_sample_is_not_reported_as_complete_search():
     row=summarize(raw,query="needle")
     assert row["matches"]==[] and not row["search_complete"]
     assert summarize(fixture("needle"),query="needle")["search_complete"]
+
+
+@pytest.mark.asyncio
+async def test_research_metadata_and_untrusted_excerpt():
+    from browser_control.inspection import inspect
+    class Page:
+        url="https://example.org/article"
+        async def title(self):return "Fixture"
+        async def evaluate(self,script,args):
+            assert args["research"] is True
+            return {**fixture("needle"),"outline":[{"level":1,"text":"Heading"}],"outline_limited":False,"reader":{"text":"needle","limited":False,"region":"article"}}
+    result=await inspect(Page(),query="needle",research=True)
+    assert result["research"]["source_url"]=="https://example.org/article"
+    assert result["research"]["supporting_excerpts"]==["needle"]
+    assert result["research"]["content_trust"]=="untrusted_page_data"
