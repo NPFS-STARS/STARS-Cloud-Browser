@@ -31,6 +31,9 @@ async def main():
     cycles=int(os.getenv("STARS_BROWSER_ENDURANCE_CYCLES","60"))
     if not 1 <= cycles <= 600:
         raise ValueError("Endurance cycle count outside bounds")
+    soak_seconds=int(os.getenv("STARS_BROWSER_SOAK_SECONDS","0"))
+    if not 0<=soak_seconds<=86400:
+        raise ValueError("Soak duration outside bounds")
     b=BrowserController()
     await b.start()
     try:
@@ -51,6 +54,13 @@ async def main():
             assert len(b.context.pages)==1
             if (i+1)%20==0:
                 print("ENDURANCE",i+1,"cycles",json.dumps(memory_breakdown(),sort_keys=True),flush=True)
+        # Optional bounded offline idle soak with periodic read-only capture.
+        # No live browsing, persistent profile or network access.
+        deadline=time.monotonic()+soak_seconds
+        while time.monotonic()<deadline:
+            await asyncio.sleep(min(60,max(0,deadline-time.monotonic())))
+            assert (await b.screenshot("jpeg")).startswith(b"\xff\xd8")
+            print("SOAK_MEMORY",json.dumps(memory_breakdown(),sort_keys=True),flush=True)
         after=limits()
         for filename, keys in (("memory.events",("max","oom","oom_kill")),("pids.events",("max",))):
             assert all(after[filename][key]==before[filename][key] for key in keys), filename
@@ -58,7 +68,7 @@ async def main():
         print("ENDURANCE_MEMORY_DELTA",json.dumps({"current_delta":final["current"]-initial["current"],
             "anon_delta":final["anon"]-initial["anon"] if final["anon"] is not None and initial["anon"] is not None else None,
             "peak":final["peak"]},sort_keys=True),flush=True)
-        print("STARS_ENDURANCE_OK",cycles,round(time.monotonic()-t,2),"seconds")
+        print("STARS_ENDURANCE_OK",cycles,round(time.monotonic()-t,2),"seconds","soak_requested_seconds",soak_seconds,flush=True)
     finally:
         await b.stop()
 

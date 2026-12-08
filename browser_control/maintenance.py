@@ -24,6 +24,9 @@ def resource_usage(root: Path = Path("/sys/fs/cgroup")) -> dict:
     for prefix in ("memory", "pids"):
         used, limit = result[prefix+"_current"], result[prefix+"_max"]
         result[prefix+"_warning"] = bool(used is not None and limit and used >= limit * 0.85)
+        result[prefix+"_pressure"] = ("unknown" if used is None or not limit else
+            "critical" if used >= limit*0.95 else "warning" if used >= limit*0.85 else
+            "elevated" if used >= limit*0.70 else "normal")
     return result
 
 
@@ -125,3 +128,16 @@ class MemoryTrend:
         return {"samples":len(values),"interval_seconds":30,
                 "growth_bytes":growth,"growth_warning":growth is not None and growth>=128*1024*1024,
                 "scope":"advisory container memory trend, not proof of a leak"}
+
+
+def release_diagnostics(version):
+    from importlib.metadata import version as installed, PackageNotFoundError
+    versions={}
+    for name in ("mcp","playwright","fastapi","uvicorn","pypdf"):
+        try:
+            versions[name]=installed(name)
+        except PackageNotFoundError:
+            versions[name]=None
+    return {"application_version":version,"application_contract_revision":2,
+            "dependencies":versions,"protocol_negotiation":"installed MCP SDK initialize handshake",
+            "qualification":"external artifact evidence required; runtime version alone is not qualification"}

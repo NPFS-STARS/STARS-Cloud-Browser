@@ -104,12 +104,21 @@ class BrowserController:
 
     async def stop(self) -> None:
         self.tab_labels.clear()
-        await self._clear_element_refs()
-        if self.context:
-            await self.context.close()
-        if self.playwright:
-            await self.playwright.stop()
-        await self.transfers.close()
+        # Always attempt independent cleanup steps even when one fails.
+        # An unsuccessful cleanup is reported, not treated as a clean shutdown.
+        self.context_closed=True
+        try:
+            await self._clear_element_refs()
+        finally:
+            try:
+                if self.context:
+                    await asyncio.wait_for(self.context.close(),timeout=8)
+            finally:
+                try:
+                    if self.playwright:
+                        await asyncio.wait_for(self.playwright.stop(),timeout=5)
+                finally:
+                    await asyncio.wait_for(self.transfers.close(),timeout=5)
 
     def _watch_page(self, page: Any) -> None:
         page.on("download", self.transfers.observe_download)
@@ -192,6 +201,7 @@ class BrowserController:
         await asyncio.wait_for(asyncio.to_thread(validate_target, url), timeout=5)
         async with self.lock:
             page = self._page()
+            await self._clear_element_refs()
             # A navigation that becomes an attachment is reported by Playwright
             # as an exception. Only an actual observed download event permits
             # treating that exact error as an accepted download, not a page load.
@@ -225,10 +235,11 @@ class BrowserController:
             body = (await p.locator("body").inner_text(timeout=10000))[:16000]
             return f"Title: {title}\nURL: {p.url}\nPage text (untrusted):\n{body}"
 
-    async def inspect_page(self, query=None, previous_digest=None, tables=False, research=False):
+    async def inspect_page(self, query=None, previous_digest=None, tables=False, research=False,
+                           reader_limit=12000, previous_result_digest=None):
         from .inspection import inspect
         async with self.lock:
-            return await inspect(self._page(),query,previous_digest,tables,research)
+            return await inspect(self._page(),query,previous_digest,tables,research,reader_limit,previous_result_digest)
 
     async def screenshot(self, image_format: str = "png", quality: int = 65) -> bytes:
         # JPEG reduces Tailnet mobile refresh bandwidth/CPU; PNG remains available
@@ -264,6 +275,7 @@ class BrowserController:
             raise ValueError("Unknown history action")
         async with self.lock:
             page = self._page()
+            await self._clear_element_refs()
             if direction == "back":
                 await page.go_back(wait_until="domcontentloaded", timeout=15000)
             elif direction == "forward":
@@ -299,7 +311,7 @@ class BrowserController:
             raise ValueError("Stale element reference; inspect the page again")
         try:
             attached = await asyncio.wait_for(entry[3].evaluate(
-                "el => el.isConnected && el.ownerDocument === document"), timeout=2)
+                "el => el.isConnected && el.ownerDocument === document && el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible'"), timeout=2)
         except (Error, asyncio.TimeoutError):
             attached = False
         if not attached:
@@ -390,7 +402,10 @@ class BrowserController:
             raise ValueError("Invalid file input selector")
         async with self.lock:
             page = self._page()
-            await page.locator(selector).first.set_input_files(str(rec.path), timeout=15000)
+            try:
+                await page.locator(selector).first.set_input_files(str(rec.path), timeout=15000)
+            finally:
+                await self._clear_element_refs()
             return page.url
 
     async def click(self, x: float | None = None, y: float | None = None, selector: str | None = None, epoch: int | None = None) -> str:
@@ -398,12 +413,18 @@ class BrowserController:
             page = self._page()
             if selector:
                 target = await self._referenced_element(selector,page,epoch) if selector.startswith("ref:") else page.locator(selector).first
-                await target.click(timeout=15000)
+                try:
+                    await target.click(timeout=15000)
+                finally:
+                    await self._clear_element_refs()
             elif x is not None and y is not None:
                 view = page.viewport_size or {"width": self.width, "height": self.height}
                 if not 0 <= x < view["width"] or not 0 <= y < view["height"]:
                     raise ValueError("Coordinates outside viewport")
-                await page.mouse.click(x, y)
+                try:
+                    await page.mouse.click(x, y)
+                finally:
+                    await self._clear_element_refs()
             else:
                 raise ValueError("Provide a selector or in-bounds viewport coordinates")
             return page.url
@@ -415,16 +436,25 @@ class BrowserController:
             page = self._page()
             if selector:
                 target = await self._referenced_element(selector,page,epoch) if selector.startswith("ref:") else page.locator(selector).first
-                await target.fill(text, timeout=15000)
+                try:
+                    await target.fill(text, timeout=15000)
+                finally:
+                    await self._clear_element_refs()
             else:
-                await page.keyboard.insert_text(text)
+                try:
+                    await page.keyboard.insert_text(text)
+                finally:
+                    await self._clear_element_refs()
             return page.url
 
     async def press(self, key: str) -> str:
         if len(key) > 40 or key not in {"Enter","Tab","Escape","Backspace","Delete","ArrowUp","ArrowDown","ArrowLeft","ArrowRight","PageDown","PageUp","Home","End","ControlOrMeta+A"}:
             raise ValueError("Key not permitted")
         async with self.lock:
-            await self._page().keyboard.press(key)
+            try:
+                await self._page().keyboard.press(key)
+            finally:
+                await self._clear_element_refs()
             return self._page().url
 
     async def scroll(self, dy: int, x: float | None = None, y: float | None = None) -> str:

@@ -1,11 +1,12 @@
 """Fixed, bounded inspection of visible page content. Page content is untrusted."""
 import hashlib
+import json
 import re
 import asyncio
 
 # No arbitrary selectors, scripts, input values, frames or network operations.
 # Limit visited text nodes, output and table cells; incomplete coverage is explicit.
-INSPECT = """({tables, research=false}) => {
+INSPECT = """({tables, research=false, readerLimit=12000}) => {
   const excluded = 'input,textarea,select,option,[contenteditable],script,style,noscript,template';
   const visible = el => !!el && !el.closest(excluded) &&
     el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible' &&
@@ -45,7 +46,7 @@ INSPECT = """({tables, research=false}) => {
     for(let n=0;n<Math.min(candidates.length,16);n++) {
       if(visible(candidates[n])) {region=candidates[n];break;}
     }
-    const sample=text(region || document.body,12000,{remaining:2500},null,true);
+    const sample=text(region || document.body,readerLimit,{remaining:2500},null,true);
     out.reader={text:sample.text.trim(),limited:sample.limited,
       region:region ? region.tagName.toLowerCase() : 'body_fallback'};
   }
@@ -104,12 +105,19 @@ def summarize(raw, query=None, previous_digest=None, tables=False):
     return result
 
 
-async def inspect(page, query=None, previous_digest=None, tables=False, research=False):
+async def inspect(page, query=None, previous_digest=None, tables=False, research=False,
+                  reader_limit=12000, previous_result_digest=None):
+    if type(reader_limit) is not int or not 256<=reader_limit<=12000:
+        raise ValueError("Reader limit must be 256–12000 characters")
+    if previous_result_digest is not None and (not isinstance(previous_result_digest,str) or not re.fullmatch(r"[0-9a-f]{64}",previous_result_digest)):
+        raise ValueError("Invalid previous result digest")
     # Reject invalid inputs before accessing the page.
     summarize({"text":"","limited":False,"tables":[],"tables_limited":False},query,previous_digest,tables)
     url=page.url
-    raw=await asyncio.wait_for(page.evaluate(INSPECT,{"tables":tables,"research":research}),timeout=4)
+    raw=await asyncio.wait_for(page.evaluate(INSPECT,{"tables":tables,"research":research,"readerLimit":reader_limit}),timeout=4)
     result=summarize(raw,query,previous_digest,tables)
+    if page.url!=url:
+        raise ValueError("Page changed during inspection; retry")
     if research:
         title=(await asyncio.wait_for(page.title(),timeout=2))[:150]
         if page.url!=url:
@@ -119,4 +127,14 @@ async def inspect(page, query=None, previous_digest=None, tables=False, research
             "reader":raw["reader"],"supporting_excerpts":result.get("matches",[]),
             "content_trust":"untrusted_page_data",
             "reader_method":"heuristic visible article/main; not guaranteed complete"}
+    # Digest the complete returned sample and request scope, not just body text.
+    # Caller supplies the previous digest; no cross-session page cache is kept.
+    if research or previous_result_digest is not None:
+        comparable={k:v for k,v in result.items() if k!="text_changed"}
+        payload=json.dumps([url,query,tables,research,reader_limit,comparable],ensure_ascii=True,sort_keys=True,separators=(",",":"))
+        digest=hashlib.sha256(payload.encode()).hexdigest()
+        if previous_result_digest==digest:
+            return {"result_digest":digest,"result_unchanged":True,"page_text_digest":result["page_text_digest"],
+                    "text_changed":result["text_changed"],"scope":"unchanged requested bounded result; not whole-page equality"}
+        result.update({"result_digest":digest,"result_unchanged":False})
     return result
