@@ -61,3 +61,39 @@ async def test_attachment_navigation_requires_observed_download(monkeypatch, obs
         with pytest.raises(Error):
             await b.navigate("https://example.com/download")
     assert page.listener is None
+
+
+@pytest.mark.asyncio
+async def test_bare_domain_is_normalized_before_backend_and_navigation(monkeypatch):
+    from browser_control import browser as module
+    checked=[]
+    monkeypatch.setattr(module,"validate_target",lambda url: checked.append(("validate",url)))
+    class Page:
+        url="about:blank"
+        viewport_size={"width":1280,"height":800}
+        def on(self,*args): pass
+        def remove_listener(self,*args): pass
+        async def goto(self,url,**kwargs): self.url=url
+        async def title(self): return "Example"
+    b=BrowserController()
+    b.context=type("Context",(),{"pages":[Page()]})()
+    b.backend=type("Backend",(),{"check_url":lambda self,url:checked.append(("backend",url))})()
+    result=await b.navigate(" example.com/path?q=one ")
+    assert result["url"]=="https://example.com/path?q=one"
+    assert checked==[("backend",result["url"]),("validate",result["url"])]
+
+
+@pytest.mark.asyncio
+async def test_close_tab_refreshes_active_viewport_mode():
+    class Page:
+        def __init__(self,context,size):
+            self.context=context
+            self.viewport_size=size
+        async def close(self): self.context.pages.remove(self)
+    b=BrowserController()
+    b.context=type("Context",(),{})()
+    b.context.pages=[Page(b.context,{"width":1280,"height":800}),Page(b.context,{"width":390,"height":844})]
+    b.selected=1
+    b.view_mode="compact"
+    assert await b.tab_close()==0
+    assert b.view_mode=="desktop"

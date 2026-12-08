@@ -40,3 +40,33 @@ def test_config_requires_two_secrets(monkeypatch):
     with pytest.raises(RuntimeError):check_configuration()
     monkeypatch.setenv('STARS_BROWSER_MCP_TOKEN','y'*48)
     check_configuration()
+
+
+@pytest.mark.parametrize("address,expected", [
+    ("xyz.com","https://xyz.com"),
+    ("www.xyz.com","https://www.xyz.com"),
+    ("  example.org/path?q=1#part  ","https://example.org/path?q=1#part"),
+    ("example.com:443/test","https://example.com:443/test"),
+    ("https://sub.example.com/","https://sub.example.com/"),
+    ("http://example.com/","http://example.com/"),
+])
+def test_normalize_address(address,expected):
+    from browser_control.security import normalize_address
+    assert normalize_address(address)==expected
+    assert validate_target(expected,resolve=False)==expected
+
+
+@pytest.mark.parametrize("address", [
+    "", "two words", "not-a-domain", "ftp://example.com",
+    "example.com:1234", "example.com\\path", "//example.com",
+    "user@example.com", "example.com\n", "x"*2049,
+])
+def test_normalize_rejects_ambiguous_input(address):
+    from browser_control.security import normalize_address
+    with pytest.raises(UnsafeURL):normalize_address(address)
+
+
+def test_normalization_does_not_replace_destination_policy():
+    from browser_control.security import normalize_address
+    with pytest.raises(UnsafeURL):
+        validate_target(normalize_address("router.local"),resolve=False)
