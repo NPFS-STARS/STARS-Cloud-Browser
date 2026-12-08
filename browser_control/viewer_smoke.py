@@ -110,10 +110,10 @@ async def main():
             await wait("document.querySelector('#status').textContent.includes('Fixture')")
             assert len(calls)==1 and calls[0]["op"]=="click"
             await page.locator("#previewQuality").select_option("45")
-            await wait("document.querySelector('#screen').getAttribute('src').includes('quality=45') && document.querySelector('#screen').naturalWidth===390")
+            await wait("(document.querySelector('#screen').getAttribute('src') || '').includes('quality=45') && document.querySelector('#screen').naturalWidth===390")
             assert qualities[-1]=="45"
             await page.locator("#previewQuality").select_option("80")
-            await wait("document.querySelector('#screen').getAttribute('src').includes('quality=80') && document.querySelector('#screen').naturalWidth===390")
+            await wait("(document.querySelector('#screen').getAttribute('src') || '').includes('quality=80') && document.querySelector('#screen').naturalWidth===390")
             assert qualities[-1]=="80"
             await page.locator("#previewQuality").select_option("auto")
             await page.locator("#jumpFiles").click()
@@ -122,7 +122,7 @@ async def main():
             assert "unknown" in await page.locator("#transferCapacity").inner_text()
             # Failed MJPEG must recover to the same-origin JPEG preview.
             await page.locator("#liveSwitch").click()
-            await wait("document.querySelector('#liveSwitch').textContent==='Start live' && document.querySelector('#screen').naturalWidth===390 && document.querySelector('#screen').getAttribute('src').startsWith('/api/screenshot')")
+            await wait("document.querySelector('#liveSwitch').textContent==='Start live' && document.querySelector('#screen').naturalWidth===390 && (document.querySelector('#screen').getAttribute('src') || '').startsWith('/api/screenshot')")
             for width in (320,390,540,997):
                 await page.set_viewport_size({"width":width,"height":844})
                 assert await page.evaluate("document.querySelector('#searchWeb').getBoundingClientRect().right<=window.innerWidth"),width
