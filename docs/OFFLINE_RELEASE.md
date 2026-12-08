@@ -107,3 +107,37 @@ refuses this recovery path.
 ## Explicit shutdown budget and memory migration
 
 For a stopped upgrade to v0.9.0-rc1, the draft options `--stop-grace-upgrade` and `--memory-upgrade` bind the existing exact container stop timeout and memory limit to the reviewed plan. The supported stop-timeout migration is from an unspecified Docker default or an explicitly configured 10 seconds to 55 seconds. The memory migration continues to use the qualified 1536 MiB target. Target Compose content remains hash-pinned. Staging and activation verify the new stop timeout separately, preserving historical boundary-hash compatibility. Neither option authorizes a pending-journal reset, nor does it relax recovery, containment, approval or activation requirements. The previous journal must be resolved through its own reviewed procedure before drafting another upgrade.
+
+
+## Interrupted activated transaction: protected disposition evidence
+
+`scripts/transaction_closeout.py observe --plan HISTORICAL_ACTIVATION_PLAN`
+checks the historical plan identity, journal, exact previously-started and now
+stopped container, retained rollback image, configuration and checkpoint,
+exclusive storage and installed firewall. An expired historical approval is
+evidence only. It does not authorize a new action.
+
+After a separate reviewer has checked independent recovery, ingress and
+scheduler coordination, a root-protected disposition review may bind the
+observation fingerprint, review evidence, and expiry. The `record` mode
+requires that review, an exact journal confirmation and a repeated observation.
+It publishes the exact original journal bytes and the disposition as an
+exclusive, durable historical receipt. It records external acceptance as
+unverified; it never marks the successor approved. A conflict stops; an
+identical repeated receipt does not replace history. The pending journal remains
+the authoritative gate. This is the evidence-preservation portion of closeout,
+not authorization to retire a journal or start a browser.
+
+For automatic recovery after completed acceptance, migrate the existing
+scheduler to the independently reviewed `security/scheduled_startup.py`
+entrypoint. It shares the cutover lock and inhibits startup while any pending
+journal exists. The scheduler itself must remain disabled throughout maintenance;
+neither receipt creation nor this source change enables it. Preserve the
+original healthy-running release path and its independently approved activation.
+A root-protected review is a record of independently obtained authorization,
+not cryptographic proof of reviewer identity.
+
+Qualification adds integrity tests to Suite A, interruption and duplicate
+receipt tests to Suite B, and successor-gate and scheduled-startup tests to
+Suite C. Fixtures do not touch production. Separate administrative closeout and
+new release approval remain necessary.
