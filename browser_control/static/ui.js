@@ -18,6 +18,8 @@ let gesture = null;
 let scrollBusy = false;
 let addressDirty = false;
 let navigating = false;
+let currentPage = null;
+let statusLatencyMs = null;
 
 async function api(path, options = {}) {
   const res = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...options });
@@ -42,7 +44,9 @@ async function refresh() {
   if (inflight || document.hidden) return;
   inflight = true;
   try {
+    const started = performance.now();
     const data = await (await api('/api/status')).json();
+    statusLatencyMs = Math.round(performance.now()-started);
     document.documentElement.dataset.connection = 'online';
     $('connectionBadge').textContent = 'Connected';
     privacyActive = data.privacy_active === true;
@@ -51,11 +55,20 @@ async function refresh() {
       if (manualOwned) finishManualUI();
       $('aiPill').textContent = secureActive ? 'Privacy locked' : 'AI waiting for you';
       previewAllowed = false;
+      currentPage = null;
+      $('bookmarksList').replaceChildren();
+      $('diagnosticsText').textContent = 'Private handoff';
+      $('screenText').textContent = '';
+      $('files').replaceChildren();
+      $('url').value = '';
+      addressDirty = false;
+      $('tabs').replaceChildren();
       stopPreview();
       syncLive();
       showStatus(secureActive ? 'Secure sign-in remains paused. Choose Secure sign-in to regain control.' : 'AI paused. Tap Take control to continue, or Secure sign-in for sensitive input.');
       return;
     }
+    currentPage = {url:data.url,title:data.title || ''};
     viewport = data.viewport || viewport;
     if (!addressDirty && !navigating && document.activeElement !== $('url')) {
       $('url').value = data.url === 'about:blank' ? '' : data.url;
@@ -93,9 +106,17 @@ async function refresh() {
 const bind = (id, op, args = () => ({})) => $(id).addEventListener('click', () => execute(op, args()));
 bind('back','back'); bind('forward','forward'); bind('refresh','reload');
 $('url').addEventListener('input', () => { addressDirty = true; });
-$('go').addEventListener('click', async () => {
+$('go').addEventListener('click', () => navigateAddress($('url').value.trim()));
+$('searchWeb').addEventListener('click', () => {
+  const query = $('url').value.trim();
+  if (!query || query.length > 500) { showStatus('Enter a search of 1–500 characters'); return; }
+  if (privacyActive) { showStatus('Search unavailable during private handoff'); return; }
+  if (confirm('Search DuckDuckGo for the entered text?')) {
+    navigateAddress('https://duckduckgo.com/?q=' + encodeURIComponent(query));
+  }
+});
+async function navigateAddress(address) {
   if (navigating) return;
-  const address = $('url').value.trim();
   if (!address) { showStatus('Enter a website address'); return; }
   navigating = true;
   $('go').disabled = true;
@@ -117,7 +138,7 @@ $('go').addEventListener('click', async () => {
     $('go').disabled = false;
     $('url').readOnly = false;
   }
-});
+}
 bind('new','tab_new'); bind('close','tab_close');
 $('send').addEventListener('click', async () => {
   const text = $('typing').value;
@@ -271,6 +292,7 @@ function fileRow(file) {
 async function listFiles() {
   try {
     const files = await (await api('/api/files')).json();
+    if (privacyActive && !manualOwned) return;
     $('files').replaceChildren(...files.map(fileRow));
     $('filesCount').textContent = String(files.length);
     if (!files.length) {
@@ -427,6 +449,58 @@ $('revoke').addEventListener('click', () => grant(0));
 $('resumeUnattended').addEventListener('click', () => {
   if (confirm('Resume unattended access for the separately authenticated AI browser connection until revoked?')) grant(-1);
 });
+async function refreshDiagnostics() {
+  if (document.hidden || (privacyActive && !manualOwned)) return;
+  try {
+    const d = await (await api('/api/diagnostics')).json();
+    if (privacyActive && !manualOwned) return;
+    const usage = (used, limit, scale, unit) => Number.isFinite(used) && Number.isFinite(limit)
+      ? (used/scale).toFixed(0) + '/' + (limit/scale).toFixed(0) + ' ' + unit : 'Unavailable';
+    const mcp = d.last_authenticated_mcp_seconds === null ? 'not observed since start' : d.last_authenticated_mcp_seconds + 's ago';
+    $('diagnosticsText').textContent = [
+      d.browser_ready ? 'Browser ready' : 'Browser unavailable', d.render_mode,
+      'Memory ' + usage(d.memory_current,d.memory_max,1048576,'MiB'),
+      'Tasks ' + usage(d.pids_current,d.pids_max,1,'tasks'),
+      (d.memory_warning || d.pids_warning) ? 'Resource warning' : 'Resource use within warning threshold',
+      'Viewer status latency ' + (statusLatencyMs ?? 'unknown') + ' ms',
+      'Last authenticated MCP activity: ' + mcp, 'Tunnel connection itself not measured'
+    ].join(' · ');
+  } catch (_) { $('diagnosticsText').textContent = 'Diagnostics unavailable'; }
+}
+async function refreshBookmarks() {
+  if (privacyActive || document.hidden) return;
+  try {
+    const rows = await (await api('/api/bookmarks')).json();
+    if (privacyActive) return;
+    $('bookmarksList').replaceChildren(...rows.map(item => {
+      const li = document.createElement('li');
+      const open = document.createElement('button');
+      open.type = 'button'; open.textContent = item.title;
+      open.addEventListener('click', () => navigateAddress(item.url));
+      const remove = document.createElement('button');
+      remove.type = 'button'; remove.textContent = 'Remove';
+      remove.addEventListener('click', () => changeBookmark({action:'remove',url:item.url}));
+      li.append(open,remove);
+      return li;
+    }));
+  } catch (_) { showStatus('Bookmarks unavailable'); }
+}
+async function changeBookmark(cmd) {
+  if (privacyActive) return;
+  try {
+    await api('/api/bookmarks',{method:'POST',headers:{'Content-Type':'application/json','X-STARS-BROWSER-UI':'1'},body:JSON.stringify(cmd)});
+    await refreshBookmarks();
+  } catch (err) { showStatus('Bookmark error: ' + err.message); }
+}
+$('saveBookmark').addEventListener('click', () => {
+  if (!currentPage || privacyActive) return;
+  if (confirm('Save this public page as a shared bookmark (without query or fragment)?')) {
+    changeBookmark({action:'save',url:currentPage.url,title:currentPage.title.slice(0,100)});
+  }
+});
+$('bookmarksPanel').addEventListener('toggle', () => { if ($('bookmarksPanel').open) refreshBookmarks(); });
+$('diagnosticsPanel').addEventListener('toggle', () => { if ($('diagnosticsPanel').open) refreshDiagnostics(); });
+$('refreshDiagnostics').addEventListener('click', refreshDiagnostics);
 function openPanel(id) {
   const panel = $(id);
   panel.open = true;

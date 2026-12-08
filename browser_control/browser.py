@@ -25,6 +25,7 @@ class BrowserController:
         self.view_mode = "desktop"
         self.transfers = TransferStore()
         self.backend = None
+        self.context_closed = False
 
     async def start(self) -> None:
         from playwright.async_api import async_playwright
@@ -53,11 +54,26 @@ class BrowserController:
         # independently verified; prevents bypassing HTTP routing checks.
         if hasattr(self.context, "route_web_socket"):
             await self.context.route_web_socket("**/*", lambda route: route.close())
+        self.context_closed = False
+        self.context.on("close", self._mark_context_closed)
         self.context.on("page", self._watch_page)
         for page in self.context.pages:
             self._watch_page(page)
         if not self.context.pages:
             await self.context.new_page()
+
+    def _mark_context_closed(self, _context=None):
+        self.context_closed = True
+
+    def ready(self) -> bool:
+        return self.context is not None and not self.context_closed
+
+    async def page_readiness(self) -> dict:
+        """Bounded observation only; no arbitrary user-supplied JavaScript."""
+        async with self.lock:
+            state = await asyncio.wait_for(
+                self._page().evaluate("() => document.readyState"), timeout=3)
+            return {"document_state": state if state in ("loading", "interactive", "complete") else "unknown"}
 
     async def clear_sensitive_tabs(self) -> None:
         """Neutral handoff: close all sensitive tabs before resuming AI.
@@ -238,7 +254,9 @@ class BrowserController:
                   label:(referenced||el.getAttribute('aria-label')||associated||
                     el.getAttribute('placeholder')||textOnly(el)||el.getAttribute('alt')||'')
                     .trim().replace(/\\s+/g,' ').slice(0,100),
-                  selector:parts.join(' > ').slice(0,360)};
+                  selector:(el.id && el.id.length <= 80 &&
+                    document.querySelectorAll('#'+CSS.escape(el.id)).length === 1
+                    ? '#'+CSS.escape(el.id) : parts.join(' > ')).slice(0,360)};
               });
             }""")
 

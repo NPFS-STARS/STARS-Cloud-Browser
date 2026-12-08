@@ -1,0 +1,57 @@
+import pytest
+from browser_control import maintenance
+
+
+def test_frame_dedup_and_heartbeat():
+    frames=maintenance.FrameDeduplicator()
+    assert frames.should_send(b"a",1)
+    assert not frames.should_send(b"a",2)
+    assert frames.should_send(b"b",3)
+    assert not frames.should_send(b"b",7)
+    assert frames.should_send(b"b",8)
+    assert maintenance.FrameDeduplicator().should_send(b"b",8)
+
+
+def test_numeric_resources_and_warning(tmp_path):
+    (tmp_path/"memory.current").write_text("90")
+    (tmp_path/"memory.max").write_text("100")
+    (tmp_path/"pids.current").write_text("5")
+    (tmp_path/"pids.max").write_text("max")
+    d=maintenance.resource_usage(tmp_path)
+    assert d["memory_warning"] and not d["pids_warning"]
+    assert d["pids_max"] is None
+    (tmp_path/"memory.current").write_text("not a number")
+    assert maintenance.resource_usage(tmp_path)["memory_current"] is None
+
+
+def test_explicit_bookmark_persistence_and_bounds(tmp_path,monkeypatch):
+    tmp_path.chmod(0o700)
+    monkeypatch.setenv("STARS_BROWSER_PASSKEY_DB",str(tmp_path/"credentials.sqlite3"))
+    assert maintenance.bookmarks()==[]
+    url="https://example.org/page"
+    assert maintenance.save_bookmark(url+"?private=not-persisted#fragment","Example")==[{"url":url,"title":"Example"}]
+    assert maintenance.bookmarks()==[{"url":url,"title":"Example"}]
+    with pytest.raises(ValueError): maintenance.save_bookmark("not a website","Bad")
+    for i in range(31): maintenance.save_bookmark("https://example.org/"+str(i),"Example")
+    with pytest.raises(ValueError,match="limit"):
+        maintenance.save_bookmark("https://example.org/extra","Extra")
+    assert len(maintenance.remove_bookmark(url))==31
+
+
+@pytest.mark.asyncio
+async def test_recovery_pause_requires_lock_and_retains_secure_latch(tmp_path,monkeypatch):
+    from browser_control.manual_control import ManualControl
+    from browser_control.privacy import PrivacyLatch
+    tmp_path.chmod(0o700)
+    monkeypatch.setenv("STARS_BROWSER_PASSKEY_DB",str(tmp_path/"credentials.sqlite3"))
+    secure, intervention=PrivacyLatch(),PrivacyLatch("intervention_mode")
+    secure.set(False)
+    intervention.set(False)
+    m=ManualControl(secure,intervention)
+    await m.change("owner","secure_take")
+    with pytest.raises(RuntimeError):m.pause_for_recovery_locked()
+    async with m.lock:
+        m.pause_for_recovery_locked()
+    assert secure.active() and intervention.active()
+    assert m.owner is None and not m.active()
+    with pytest.raises(PermissionError): await m.change("owner","secure_release",scrub=None)

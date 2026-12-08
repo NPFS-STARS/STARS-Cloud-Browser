@@ -39,6 +39,7 @@
           <input id="url" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Website address" placeholder="example.com or https://example.com">
         </div>
         <button id="go" type="button" class="primary-btn go-btn">Go <span aria-hidden="true">↗</span></button>
+        <button id="searchWeb" type="button" class="secondary-btn" title="Search the entered text using DuckDuckGo">Search</button>
       </div>
       <div class="tab-bar">
         <div class="tab-selector">
@@ -148,6 +149,20 @@
             <button id="resumeUnattended" class="secondary-btn" type="button" hidden>Resume unattended</button>
           </div>
           <p class="helper-text">AI control is locked by default unless the VPS operator explicitly enables unattended access. Revoke stops new AI-controlled actions and persists across restarts. Website permissions and consequential-action approvals still apply.</p>
+        </div>
+      </details>
+      <details class="panel card" id="bookmarksPanel">
+        <summary><span class="panel-heading"><strong>Bookmarks</strong><small>Explicitly saved shared pages</small></span></summary>
+        <div class="panel-content">
+          <button id="saveBookmark" type="button" class="secondary-btn">Save current page</button>
+          <ul id="bookmarksList"></ul>
+          <p class="helper-text">Shared with AI. Query strings and fragments are omitted; do not save private links.</p>
+        </div>
+      </details>
+      <details class="panel card" id="diagnosticsPanel">
+        <summary><span class="panel-heading"><strong>Connection diagnostics</strong><small>Browser readiness, resources and last MCP activity</small></span></summary>
+        <div class="panel-content"><p id="diagnosticsText" class="helper-text" role="status">Open to refresh.</p>
+          <button id="refreshDiagnostics" type="button" class="secondary-btn">Refresh diagnostics</button>
         </div>
       </details>
     </div>

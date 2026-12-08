@@ -156,3 +156,32 @@ async def test_registered_mcp_and_viewer_boundary(latches, monkeypatch):
         assert (await owner.get("/api/screenshot")).content == b"synthetic"
         assert (await owner.post("/api/manual", headers=headers, json={"action":"release"})).status_code == 200
         assert (await tool("browser_status").fn())["url"] == "https://example.org/"
+
+
+@pytest.mark.asyncio
+async def test_maintenance_viewer_routes_preserve_privacy(latches,monkeypatch):
+    from browser_control import service
+    from browser_control.security import issue_session
+    from httpx import ASGITransport, AsyncClient
+    monkeypatch.setattr(service.manual,"privacy",latches[0])
+    monkeypatch.setattr(service.manual,"intervention",latches[1])
+    monkeypatch.setattr(service.manual,"owner",None)
+    monkeypatch.setattr(service.manual,"until",0)
+    monkeypatch.setenv("STARS_BROWSER_UI_SECRET","s"*48)
+    monkeypatch.setenv("STARS_BROWSER_ALLOWED_HOST","test.example.ts.net")
+    base="https://test.example.ts.net"
+    headers={"Origin":base,"X-STARS-BROWSER-UI":"1"}
+    transport=ASGITransport(app=service.app)
+    async with AsyncClient(transport=transport,base_url=base) as client:
+        assert (await client.get("/api/bookmarks")).status_code==401
+        assert (await client.get("/api/diagnostics")).status_code==401
+        client.cookies.set("stars_browser_session",issue_session("s"*48))
+        payload={"action":"save","url":"https://example.org/","title":"Example"}
+        assert (await client.post("/api/bookmarks",json=payload)).status_code==403
+        assert (await client.post("/api/bookmarks",headers=headers,json=payload)).status_code==200
+        assert (await client.get("/api/diagnostics")).status_code==200
+        await service.manual.request_human()
+        assert (await client.get("/api/bookmarks")).status_code==409
+        assert (await client.get("/api/diagnostics")).status_code==409
+        with pytest.raises(PermissionError):
+            await service.mcp._tool_manager.get_tool("browser_status").fn(details=True)
