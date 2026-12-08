@@ -13,3 +13,7 @@ The candidate archive is `0.8.1-chromium.tar.gz`, tag `stars-cloud-browser:0.8.1
 ## Exact element references
 
 Optional element inspection retains at most 16 browser-native handles for 120 seconds, bound to the current tab, URL and manual-control epoch. A new reference inspection invalidates the previous set; detached elements fail instead of silently selecting a replacement. Existing single click/fill grant checks remain required. No arbitrary action-list executor or script evaluation tool has been added. The disposable graphical smoke now checks replacement and handoff invalidation.
+
+## Viewer polish after the v0.8.1 qualified baseline
+
+Follow-up candidate: bounded status request timeout, stale-response epoch checks across owner handoff and visibility transitions, clearing visible private data on disconnect/release, rejecting coordinate input until an image has loaded with matching viewport dimensions, preview reset on tab/address/viewport changes, single local navigation/control operation at a time, compact mobile search row and bookmark layout. These viewer checks reduce stale-image mistakes but do not make arbitrary website actions transactional; server permissions remain authoritative. No changes to container privileges, network, or authentication.

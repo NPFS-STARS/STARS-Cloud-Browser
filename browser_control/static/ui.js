@@ -20,6 +20,10 @@ let addressDirty = false;
 let navigating = false;
 let currentPage = null;
 let statusLatencyMs = null;
+let frameReady = false;
+let frameTarget = null;
+let viewerEpoch = 0;
+let commandBusy = false;
 
 async function api(path, options = {}) {
   const res = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...options });
@@ -37,15 +41,46 @@ async function command(op, args = {}) {
   })).json();
 }
 async function execute(op, args = {}) {
-  try { await command(op, args); await refresh(); }
+  if (commandBusy || navigating || manualBusy) return;
+  commandBusy = true;
+  const epoch = viewerEpoch;
+  try {
+    await command(op, args);
+    if (epoch !== viewerEpoch) return;
+    if (['tab_new','tab_select','tab_close','back','forward','reload','viewport'].includes(op)) {
+      frameReady = false;
+      stopPreview();
+      addressDirty = false;
+    }
+    await refresh();
+  }
   catch (err) { showStatus(`Error: ${err.message}`); }
+  finally { commandBusy = false; }
+}
+function clearViewerContent() {
+  currentPage = null;
+  $('bookmarksList').replaceChildren();
+  $('diagnosticsText').textContent = 'Unavailable';
+  $('screenText').textContent = '';
+  if ($('textDialog').open) $('textDialog').close();
+  $('files').replaceChildren();
+  $('filesCount').textContent = '0';
+  $('url').value = '';
+  $('typing').value = '';
+  $('uploadFile').value = '';
+  addressDirty = false;
+  $('tabs').replaceChildren();
 }
 async function refresh() {
   if (inflight || document.hidden) return;
   inflight = true;
+  const epoch = viewerEpoch;
+  const abort = new AbortController();
+  const timeout = setTimeout(() => abort.abort(), 12000);
   try {
     const started = performance.now();
-    const data = await (await api('/api/status')).json();
+    const data = await (await api('/api/status', {signal:abort.signal})).json();
+    if (epoch !== viewerEpoch || document.hidden) return;
     statusLatencyMs = Math.round(performance.now()-started);
     document.documentElement.dataset.connection = 'online';
     $('connectionBadge').textContent = 'Connected';
@@ -55,21 +90,19 @@ async function refresh() {
       if (manualOwned) finishManualUI();
       $('aiPill').textContent = secureActive ? 'Privacy locked' : 'AI waiting for you';
       previewAllowed = false;
-      currentPage = null;
-      $('bookmarksList').replaceChildren();
+      clearViewerContent();
       $('diagnosticsText').textContent = 'Private handoff';
-      $('screenText').textContent = '';
-      $('files').replaceChildren();
-      $('url').value = '';
-      addressDirty = false;
-      $('tabs').replaceChildren();
       stopPreview();
       syncLive();
       showStatus(secureActive ? 'Secure sign-in remains paused. Choose Secure sign-in to regain control.' : 'AI paused. Tap Take control to continue, or Secure sign-in for sensitive input.');
       return;
     }
+    const nextViewport = data.viewport || viewport;
+    const nextTarget = JSON.stringify([data.tab,data.url,nextViewport.width,nextViewport.height]);
+    if (frameTarget !== nextTarget) stopPreview();
+    frameTarget = nextTarget;
     currentPage = {url:data.url,title:data.title || ''};
-    viewport = data.viewport || viewport;
+    viewport = nextViewport;
     if (!addressDirty && !navigating && document.activeElement !== $('url')) {
       $('url').value = data.url === 'about:blank' ? '' : data.url;
     }
@@ -94,14 +127,20 @@ async function refresh() {
     previewAllowed = !privacyActive || manualOwned;
     syncLive();
   } catch(err) {
+    if (epoch !== viewerEpoch) return;
     previewAllowed = false;
+    clearViewerContent();
     stopPreview();
     syncLive();
     document.documentElement.dataset.connection = 'offline';
     $('connectionBadge').textContent = 'Disconnected';
     showStatus('Error: ' + err.message);
   }
-  finally { inflight = false; }
+  finally {
+    clearTimeout(timeout);
+    inflight = false;
+    if (epoch !== viewerEpoch && !document.hidden) refresh();
+  }
 }
 const bind = (id, op, args = () => ({})) => $(id).addEventListener('click', () => execute(op, args()));
 bind('back','back'); bind('forward','forward'); bind('refresh','reload');
@@ -116,13 +155,16 @@ $('searchWeb').addEventListener('click', () => {
   }
 });
 async function navigateAddress(address) {
-  if (navigating) return;
+  if (navigating || commandBusy || manualBusy) return;
   if (!address) { showStatus('Enter a website address'); return; }
   navigating = true;
+  const epoch = viewerEpoch;
   $('go').disabled = true;
   $('url').readOnly = true;
   try {
     const result = await command('navigate', {url:address});
+    if (epoch !== viewerEpoch) return;
+    stopPreview();
     $('url').value = result.url === 'about:blank' ? '' : result.url;
     addressDirty = false;
     await refresh();
@@ -131,8 +173,10 @@ async function navigateAddress(address) {
       showStatus('Download started · see File transfers');
     }
   } catch (err) {
-    addressDirty = true;
-    showStatus(`Error: ${err.message}`);
+    if (epoch === viewerEpoch) {
+      addressDirty = true;
+      showStatus(`Error: ${err.message}`);
+    }
   } finally {
     navigating = false;
     $('go').disabled = false;
@@ -170,6 +214,7 @@ function stopPreview() {
   clearTimeout(previewTimer);
   liveConnected = false;
   snapshotPending = false;
+  frameReady = false;
   $('screen').removeAttribute('src');
 }
 function previewLabel(message, live = false) {
@@ -181,6 +226,7 @@ function previewLabel(message, live = false) {
 function requestSnapshot() {
   if (!canPreview() || wantLive || snapshotPending) return;
   snapshotPending = true;
+  frameReady = false;
   // Same-origin image; never introduce a blob URL or weaken CSP.
   $('screen').src = '/api/screenshot?format=jpeg&refresh=' + Date.now();
   previewTimer = setTimeout(() => {
@@ -211,8 +257,10 @@ function syncLive() {
     $('screen').src = `/api/live?fps=${Number($('liveFps').value)}`;
     previewTimer = setTimeout(() => {
       if (!liveConnected || !canPreview()) return;
-      if ($('screen').naturalWidth > 0) previewLabel('Live JPEG stream', true);
-      else fallbackLive();
+      if ($('screen').naturalWidth > 0) {
+        frameReady = true;
+        previewLabel('Live JPEG stream', true);
+      } else fallbackLive();
     }, 8000);
   } else {
     if (liveConnected) stopPreview();
@@ -229,12 +277,15 @@ $('liveFps').addEventListener('change', () => {
 });
 $('screen').addEventListener('load', () => {
   if (!canPreview()) { stopPreview(); return; }
+  if (!$('screen').naturalWidth) return;
   if (liveConnected) {
     clearTimeout(previewTimer);
+    frameReady = true;
     previewLabel('Live JPEG stream', true);
   } else if (snapshotPending) {
     clearTimeout(previewTimer);
     snapshotPending = false;
+    frameReady = true;
     previewLabel('JPEG snapshot preview');
   }
 });
@@ -290,9 +341,10 @@ function fileRow(file) {
   return li;
 }
 async function listFiles() {
+  const epoch = viewerEpoch;
   try {
     const files = await (await api('/api/files')).json();
-    if (privacyActive && !manualOwned) return;
+    if (epoch !== viewerEpoch || (privacyActive && !manualOwned)) return;
     $('files').replaceChildren(...files.map(fileRow));
     $('filesCount').textContent = String(files.length);
     if (!files.length) {
@@ -318,6 +370,10 @@ $('stageFile').addEventListener('click', async () => {
 });
 
 function remotePoint(event) {
+  if (!canPreview() || !frameReady || navigating || commandBusy || manualBusy) return null;
+  const image = $('screen');
+  // Never apply a click using dimensions from a different responsive viewport.
+  if (image.naturalWidth !== viewport.width || image.naturalHeight !== viewport.height) return null;
   const r = $('screen').getBoundingClientRect();
   if (!r.width || !r.height) return null;
   const scale = Math.min(r.width / viewport.width, r.height / viewport.height);
@@ -390,6 +446,8 @@ async function takeControl(secure) {
   if (document.documentElement.requestFullscreen && !document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
   try {
     const state = await manualAction(secure ? 'secure_take' : 'take');
+    viewerEpoch += 1;
+    stopPreview();
     if (!state.manual_owned) throw new Error('Manual lease not granted');
     manualOwned = true;
     privacyActive = state.privacy_active === true;
@@ -422,7 +480,11 @@ $('releaseControl').addEventListener('click', async () => {
     if (secureActive && !confirm('End private sign-in? All remote tabs and temporary transfers will be cleared. Save wanted files first. Website cookies remain in the shared profile and AI can access them after you resume.')) return;
     if (!secureActive && !confirm('Return this same page to AI? Only continue if the website permits AI access and no sensitive input or private files are exposed. For sign-in, use Private sign-in instead.')) return;
     await manualAction(secureActive ? 'secure_release' : 'release');
-    privacyActive = false; secureActive = false; finishManualUI(); await refresh(); syncLive();
+    viewerEpoch += 1;
+    previewAllowed = false;
+    clearViewerContent();
+    stopPreview();
+    privacyActive = false; secureActive = false; finishManualUI(); await refresh();
   }
   catch(err) { showStatus(err.message); }
   finally { manualBusy = false; }
@@ -434,7 +496,13 @@ $('manualKeyboard').addEventListener('click', () => {
 });
 $('manualCompact').addEventListener('click', () => execute('viewport', {mode:$('viewport').textContent === 'Desktop' ? 'compact':'desktop'}));
 $('pageText').addEventListener('click', async () => {
-  try { $('screenText').textContent = await (await api('/api/snapshot')).text(); $('textDialog').showModal(); }
+  const epoch = viewerEpoch;
+  try {
+    const content = await (await api('/api/snapshot')).text();
+    if (epoch !== viewerEpoch || !canPreview()) return;
+    $('screenText').textContent = content;
+    $('textDialog').showModal();
+  }
   catch (err) { showStatus(`Error: ${err.message}`); }
 });
 $('closeText').addEventListener('click', () => $('textDialog').close());
@@ -451,13 +519,15 @@ $('resumeUnattended').addEventListener('click', () => {
 });
 async function refreshDiagnostics() {
   if (document.hidden || (privacyActive && !manualOwned)) return;
+  const epoch = viewerEpoch;
   try {
     const d = await (await api('/api/diagnostics')).json();
-    if (privacyActive && !manualOwned) return;
+    if (epoch !== viewerEpoch || (privacyActive && !manualOwned)) return;
     const usage = (used, limit, scale, unit) => Number.isFinite(used) && Number.isFinite(limit)
       ? (used/scale).toFixed(0) + '/' + (limit/scale).toFixed(0) + ' ' + unit : 'Unavailable';
     const mcp = d.last_authenticated_mcp_seconds === null ? 'not observed since start' : d.last_authenticated_mcp_seconds + 's ago';
     $('diagnosticsText').textContent = [
+      'Version ' + (d.version || 'unknown'),
       d.browser_ready ? 'Browser ready' : 'Browser unavailable', d.render_mode,
       'Memory ' + usage(d.memory_current,d.memory_max,1048576,'MiB'),
       'Tasks ' + usage(d.pids_current,d.pids_max,1,'tasks'),
@@ -469,9 +539,10 @@ async function refreshDiagnostics() {
 }
 async function refreshBookmarks() {
   if (privacyActive || document.hidden) return;
+  const epoch = viewerEpoch;
   try {
     const rows = await (await api('/api/bookmarks')).json();
-    if (privacyActive) return;
+    if (epoch !== viewerEpoch || privacyActive) return;
     $('bookmarksList').replaceChildren(...rows.map(item => {
       const li = document.createElement('li');
       const open = document.createElement('button');
@@ -513,13 +584,16 @@ $('filesPanel').addEventListener('toggle', () => { if ($('filesPanel').open) lis
 setInterval(() => { if (!document.hidden && $('filesPanel').open) listFiles(); }, 15000);
 // Only refresh when the phone is looking at the browser. No permanent rapid screenshot stream.
 document.addEventListener('visibilitychange', () => {
+  viewerEpoch += 1;
   previewAllowed = false;
   stopPreview();
   if(!document.hidden) refresh();
 });
 window.addEventListener('pagehide', () => {
   // Disconnect or lease expiry must never resume AI; explicit release is required.
+  viewerEpoch += 1;
   previewAllowed = false;
+  clearViewerContent();
   stopPreview();
 });
 pollTimer = setInterval(refresh, 7000);
