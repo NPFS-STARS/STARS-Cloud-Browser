@@ -118,6 +118,10 @@ def validate(p, phase="draft"):
     memory=p.get("memory_upgrade_from_mib")
     g.need(memory is None or (p["baseline"]=="stopped" and type(memory) is int and memory in (1200,1536)),
            "Invalid memory migration")
+    if "stop_timeout_from" in p:
+        timeout=p["stop_timeout_from"]
+        g.need(p["baseline"]=="stopped" and (timeout is None or (type(timeout) is int and timeout==10)),
+               "Invalid stop grace migration")
     if p["baseline"]=="stopped":
         for field,pattern in (("old_tag",g.TAG),("old_image",g.DIGEST),("old_boundary_sha256",g.SHA)):
             g.need(isinstance(p.get(field),str) and pattern.fullmatch(p[field]),"Invalid "+field)
@@ -230,6 +234,17 @@ def target_texts(p):
             pattern=r"(?m)^([ \t]*mem_limit:[ \t]*)"+str(p["memory_upgrade_from_mib"])+r"m([ \t]*)$"
             compose,count=re.subn(pattern,lambda m:m[1]+"1536m"+m[2],compose)
             g.need(count==1,"Memory migration not unique")
+        if "stop_timeout_from" in p:
+            prior=p["stop_timeout_from"]
+            if prior is None:
+                g.need(not re.search(r"(?m)^\s*stop_grace_period\s*:",compose),
+                       "Unexpected existing stop grace period")
+                compose,count=re.subn(r"(?m)^(    restart:[^\n]+)$",
+                                      r"\1"+'\n    stop_grace_period: 55s',compose)
+            else:
+                compose,count=re.subn(r"(?m)^(    stop_grace_period:[ \t]*)10s[ \t]*$",
+                                      r"\g<1>55s",compose)
+            g.need(count==1,"Stop grace migration not unique")
         if p.get("legacy_passkey_volume_sha256"):
             compose,count=re.subn(r"(?m)^  browser-passkeys:[ \t]*$",
                  "  browser-passkeys:\n    external: true\n    name: "+PASSKEY_VOLUME,compose)
@@ -250,6 +265,9 @@ def render(p):
     g.need(re.findall(r"(?m)^\s*pids_limit:\s*(\d+)\s*$",compose)==["256"],"Wrong target PID ceiling")
     if p.get("memory_upgrade_from_mib") is not None:
         g.need(re.findall(r"(?m)^\s*mem_limit:\s*(\S+)\s*$",compose)==["1536m"],"Wrong target memory ceiling")
+    if "stop_timeout_from" in p:
+        g.need(re.findall(r"(?m)^\s*stop_grace_period:\s*(\S+)\s*$",compose)==["55s"],
+               "Wrong target stop grace period")
     g.need(re.findall(r"(?m)^IMAGE = '([^']+)'$",guard)==[p["new_image"]]
            and guard.count("'"+p["new_tag"]+"'")==1,"Wrong startup image pin")
     g.need(re.findall(r"(?m)^SECCOMP = '([0-9a-f]{64})'$",guard)==[p["seccomp_sha256"]],"Wrong startup seccomp pin")
@@ -315,6 +333,9 @@ def preflight(p):
     containment(c);verify_resources(c,p);g.exclusive_profile(c)
     if p.get("memory_upgrade_from_mib") is not None:
         g.need(c["HostConfig"]["Memory"]==p["memory_upgrade_from_mib"]*1048576,"Old memory ceiling changed")
+    if "stop_timeout_from" in p:
+        g.need(c["Config"].get("StopTimeout")==p["stop_timeout_from"],
+               "Old stop grace period changed")
     g.need(c["HostConfig"]["PidsLimit"]==p["old_pid_limit"] and boundary_hash(c)==p["old_boundary_sha256"],
            "Stopped baseline boundary changed")
     compose_check(p["old_tag"])
@@ -343,6 +364,8 @@ def staged_candidate(p, expected_id=None):
     containment(c,allow_pending=True);verify_resources(c,p)
     h=c["HostConfig"]
     g.need(h["PidsLimit"]==256,"Wrong candidate PID limit")
+    if "stop_timeout_from" in p:
+        g.need(c["Config"].get("StopTimeout")==55,"Wrong candidate stop grace period")
     if p.get("memory_upgrade_from_mib") is not None:
         g.need(h["Memory"]==1610612736,"Wrong candidate memory ceiling")
     if p["baseline"]=="absent":
@@ -521,7 +544,7 @@ def activate(path):
         except BaseException:
             failure(p,record);raise
 
-def prepare_draft(path,baseline,tag,expected,checkpoint_id,legacy_passkey=False,graphical_shared=False):
+def prepare_draft(path,baseline,tag,expected,checkpoint_id,legacy_passkey=False,graphical_shared=False,stop_grace_upgrade=False,memory_upgrade=False):
     """Collect exact pins in an exclusive, unapproved root-only plan."""
     g.protected(g.ROOT,True,private=False);g.protected(g.ROOT/"security",True,private=False)
     g.protected(g.APPROVALS,True)
@@ -540,7 +563,7 @@ def prepare_draft(path,baseline,tag,expected,checkpoint_id,legacy_passkey=False,
            old_tag=None,old_image=None,old_boundary_sha256=None,old_pid_limit=None)
     for name,key in CONFIGS.items():
         file=g.ROOT/name;g.protected(file,private=(name==".env"));p[key]=g.digest(file)
-    g.need(not (legacy_passkey or graphical_shared) or baseline=="stopped","Legacy migration requires stopped baseline")
+    g.need(not (legacy_passkey or graphical_shared or stop_grace_upgrade or memory_upgrade) or baseline=="stopped","Migration requires stopped baseline")
     if legacy_passkey:
         p["legacy_passkey_volume_sha256"]=passkey_fingerprint(g.inspect("volume","inspect",PASSKEY_VOLUME))
     if graphical_shared:
@@ -551,6 +574,11 @@ def prepare_draft(path,baseline,tag,expected,checkpoint_id,legacy_passkey=False,
         c=g.container();g.need(stopped(c),"Existing browser is not stopped");containment(c)
         p.update(old_tag=c["Config"]["Image"],old_image=c["Image"],old_boundary_sha256=boundary_hash(c),
                  old_pid_limit=c["HostConfig"]["PidsLimit"])
+        if stop_grace_upgrade:
+            p["stop_timeout_from"]=c["Config"].get("StopTimeout")
+        if memory_upgrade:
+            g.need(c["HostConfig"]["Memory"] in (1258291200,1610612736),"Unsupported memory baseline")
+            p["memory_upgrade_from_mib"]=c["HostConfig"]["Memory"]//1048576
     else:g.need(found==(set(),set(),set()),"Fresh baseline has existing resources")
     folder=g.ROOT/"backups"/checkpoint_id
     g.protected(g.ROOT/"backups",True);g.protected(folder,True)
@@ -575,12 +603,14 @@ def main():
     parser.add_argument("--recovery-plan",type=Path)
     parser.add_argument("--legacy-passkey-volume",action="store_true")
     parser.add_argument("--graphical-shared",action="store_true")
+    parser.add_argument("--stop-grace-upgrade",action="store_true")
+    parser.add_argument("--memory-upgrade",action="store_true")
     a=parser.parse_args()
     def interrupted(signum,frame):raise g.Stop("Interrupted; inspect durable journal")
     signal.signal(signal.SIGTERM,interrupted);signal.signal(signal.SIGHUP,interrupted)
     try:
         g.need(os.geteuid()==0,"Run through authorized root administration")
-        if a.mode=="draft":prepare_draft(a.plan,a.baseline,a.tag,a.image_id,a.checkpoint_id,a.legacy_passkey_volume,a.graphical_shared)
+        if a.mode=="draft":prepare_draft(a.plan,a.baseline,a.tag,a.image_id,a.checkpoint_id,a.legacy_passkey_volume,a.graphical_shared,a.stop_grace_upgrade,a.memory_upgrade)
         elif a.mode=="stage":stage(a.plan)
         elif a.mode=="recover-stage":
             g.need(a.recovery_plan is not None,"Specific recovery plan required")
