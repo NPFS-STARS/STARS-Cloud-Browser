@@ -92,3 +92,15 @@ def test_memory_trend_is_bounded_and_advisory():
     assert trend.summary()["growth_warning"]
     for n in range(200):trend.observe(250*1024*1024)
     assert trend.summary()["samples"]==120 and not trend.summary()["growth_warning"]
+
+
+def test_pressure_tiers_and_release_diagnostics(tmp_path):
+    for name,value in (("memory.current","75"),("memory.max","100"),("pids.current","96"),("pids.max","100")):
+        (tmp_path/name).write_text(value)
+    result=maintenance.resource_usage(tmp_path)
+    assert result["memory_pressure"]=="elevated" and not result["memory_warning"]
+    assert result["pids_pressure"]=="critical" and result["pids_warning"]
+    release=maintenance.release_diagnostics("fixture")
+    assert release["application_contract_revision"]==2
+    assert release["application_version"]=="fixture"
+    assert "mcp" in release["dependencies"]

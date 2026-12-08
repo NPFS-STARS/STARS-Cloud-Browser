@@ -35,3 +35,24 @@ async def test_research_metadata_and_untrusted_excerpt():
     assert result["research"]["source_url"]=="https://example.org/article"
     assert result["research"]["supporting_excerpts"]==["needle"]
     assert result["research"]["content_trust"]=="untrusted_page_data"
+
+
+@pytest.mark.asyncio
+async def test_reader_limit_and_result_digest_dedup():
+    from browser_control.inspection import inspect
+    class Page:
+        url="https://example.org/"
+        async def title(self):return "Fixture"
+        async def evaluate(self,script,args):
+            assert args["readerLimit"] in (256,512)
+            return {**fixture("needle"),"outline":[],"outline_limited":False,
+                    "reader":{"text":"needle","limited":False,"region":"article"}}
+    page=Page()
+    result=await inspect(page,research=True,reader_limit=256)
+    digest=result["result_digest"]
+    repeat=await inspect(page,research=True,reader_limit=256,previous_result_digest=digest)
+    assert repeat["result_unchanged"] and "research" not in repeat
+    different=await inspect(page,research=True,reader_limit=512,previous_result_digest=digest)
+    assert not different["result_unchanged"] and "research" in different
+    for bad in (0,12001,True):
+        with pytest.raises(ValueError):await inspect(page,research=True,reader_limit=bad)

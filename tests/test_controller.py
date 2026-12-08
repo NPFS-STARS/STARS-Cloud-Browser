@@ -125,3 +125,30 @@ def test_network_error_classification_redacts_raw_messages():
     for err,code in (("ERR_NAME_NOT_RESOLVED","dns_failure"),("ERR_CERT_DATE_INVALID","tls_certificate"),("ERR_CONNECTION_REFUSED","connection_refused"),("ERR_UNKNOWN","browser_operation_failed")):
         observed,detail=classify(RuntimeError("Page.goto: net::"+err+" at https://example.org/private?secret=x"))
         assert observed==code and "secret" not in detail
+
+
+@pytest.mark.asyncio
+async def test_stop_attempts_cleanup_after_context_failure():
+    b=BrowserController()
+    calls=[]
+    class Context:
+        async def close(self):
+            calls.append("context")
+            raise RuntimeError("synthetic close failure")
+    class Driver:
+        async def stop(self):calls.append("driver")
+    class Transfers:
+        async def close(self):calls.append("transfers")
+    b.context=Context()
+    b.playwright=Driver()
+    b.transfers=Transfers()
+    with pytest.raises(RuntimeError,match="synthetic"):await b.stop()
+    assert calls==["context","driver","transfers"] and not b.ready()
+
+
+def test_receipt_does_not_claim_website_effect():
+    from browser_control.service import operation_receipt
+    result=operation_receipt({"tab":1})
+    assert result["tab"]==1 and result["receipt"]["outcome"]=="completed"
+    assert not result["receipt"]["automatic_replay"]
+    assert "not proof" in result["receipt"]["scope"]
