@@ -1,0 +1,56 @@
+name: Final qualification suites
+on:
+  pull_request:
+    paths:
+      - 'browser_control/**'
+      - 'tests/**'
+      - 'scripts/**'
+      - 'Dockerfile'
+      - 'compose*.yaml'
+      - 'security/**'
+      - 'requirements*'
+      - '.github/workflows/final-qualification-suites.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: final-qualification-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  suite:
+    name: Suite ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [A, B, C]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify and install pinned runtime
+        run: |
+          python scripts/check_dependency_lock.py
+          python scripts/check_wheel_lock.py
+          python -m pip install --require-hashes --only-binary=:all: -r requirements.wheels-linux-amd64-cp312.lock
+          python -m pip install -c requirements.lock pytest pytest-asyncio
+          python -m pip check
+      - name: Compile source and viewer
+        run: |
+          python -m compileall -q browser_control scripts tests
+          node --check browser_control/static/ui.js
+      - name: Run assigned offline tests
+        run: python scripts/qualification_suites.py "${{ matrix.suite }}" --junit "suite-${{ matrix.suite }}.xml"
+      - name: Preserve test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-qualification-${{ matrix.suite }}-${{ github.sha }}
+          path: suite-${{ matrix.suite }}.xml
+          if-no-files-found: warn
+          retention-days: 14
