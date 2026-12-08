@@ -24,7 +24,7 @@ async def main():
             await page.set_viewport_size({"width":390,"height":844})
             state = {"privacy_active":False,"manual_owned":False,"secure_active":False,
                      "url":"https://example.org/","title":"Fixture","tabs":[{"title":"Fixture","url":"https://example.org/?secret=fixture#anchor"}],
-                     "tab":0,"view_mode":"compact","viewport":{"width":390,"height":844},
+                     "tab":0,"preview_revision":"fixture-revision","view_mode":"compact","viewport":{"width":390,"height":844},
                      "mcp_grant_remaining":0}
             mode = {"preview":"wrong","status":200,"health":200}
             transfers=[{"id":"a"*32,"name":"fixture.bin","direction":"download","state":"pending","size":0}]

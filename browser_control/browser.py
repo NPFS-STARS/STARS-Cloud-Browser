@@ -29,6 +29,9 @@ class BrowserController:
         self.context_closed = False
         self.element_refs = {}
         self.tab_labels = {}
+        self.preview_revision = secrets.token_hex(16)
+        self._overflow_task = None
+        self._scrubbing = False
 
     async def start(self) -> None:
         from playwright.async_api import async_playwright
@@ -61,14 +64,18 @@ class BrowserController:
             await self.context.route_web_socket("**/*", lambda route: route.close())
         self.context_closed = False
         self.context.on("close", self._mark_context_closed)
-        self.context.on("page", self._watch_page)
+        self.context.on("page", self._on_page)
+        if len(self.context.pages)>5:
+            await self.stop()
+            raise RuntimeError("Existing profile exceeds the five-tab limit; owner review required")
         for page in self.context.pages:
-            self._watch_page(page)
+            self._on_page(page)
         if not self.context.pages:
             await self.context.new_page()
 
     def _mark_context_closed(self, _context=None):
         self.context_closed = True
+        self.invalidate_preview()
 
     def ready(self) -> bool:
         return self.context is not None and not self.context_closed
@@ -94,9 +101,14 @@ class BrowserController:
             retired = self.transfers
             retired.quiesce()
             old = list(self.context.pages)
-            neutral = await self.context.new_page()
-            for page in old:
-                await page.close(run_before_unload=False)
+            self._scrubbing = True
+            try:
+                neutral = await self.context.new_page()
+                for page in old:
+                    await page.close(run_before_unload=False)
+            finally:
+                self._scrubbing = False
+                self.invalidate_preview()
             if len(self.context.pages) != 1 or self.context.pages[0].url != "about:blank":
                 raise RuntimeError("Privacy handoff could not verify a neutral tab")
             # Prevent private downloads or staged input files from leaking to MCP.
@@ -116,6 +128,11 @@ class BrowserController:
         # Always attempt independent cleanup steps even when one fails.
         # An unsuccessful cleanup is reported, not treated as a clean shutdown.
         self.context_closed=True
+        self.invalidate_preview()
+        if self._overflow_task is not None:
+            self._overflow_task.cancel()
+            await asyncio.gather(self._overflow_task,return_exceptions=True)
+            self._overflow_task=None
         if isinstance(self.transfers, TransferStore):
             self.transfers.quiesce()
         try:
@@ -131,8 +148,38 @@ class BrowserController:
                 finally:
                     await asyncio.wait_for(self.transfers.close(),timeout=5)
 
+    def invalidate_preview(self):
+        self.preview_revision=secrets.token_hex(16)
+
+    def require_preview(self, revision):
+        if revision is not None and revision!=self.preview_revision:
+            raise ValueError("Browser view changed; refresh before interacting")
+
     def _watch_page(self, page: Any) -> None:
         page.on("download", self.transfers.observe_download)
+
+    def _on_page(self,page):
+        self._watch_page(page)
+        self.invalidate_preview()
+        page.on("close",lambda *_: self.invalidate_preview())
+        page.on("framenavigated",lambda frame: self.invalidate_preview() if frame==page.main_frame else None)
+        if not self._scrubbing and len(self.context.pages)>5:
+            if self._overflow_task is None or self._overflow_task.done():
+                self._overflow_task=asyncio.create_task(self._trim_overflow())
+
+    async def _trim_overflow(self):
+        # Preserve the first five existing pages. Only excess pages are closed.
+        # Browser process and container limits remain the hard backstop.
+        async with self.lock:
+            if self.context_closed or self._scrubbing:
+                return
+            for page in list(self.context.pages)[5:]:
+                try:
+                    await asyncio.wait_for(page.close(run_before_unload=False),timeout=3)
+                except Exception:
+                    self.context_closed=True
+                    return
+            self.invalidate_preview()
 
     def allow_mcp_write(self, seconds: int) -> None:
         if type(seconds) is not int or seconds not in (-1, 0, 300, 900, 1800):
@@ -197,9 +244,13 @@ class BrowserController:
     async def status(self) -> dict[str, Any]:
         async with self.lock:
             p = self._page()
+            revision=self.preview_revision
             viewport = p.viewport_size or {"width": self.width, "height": self.height}
-            return {"url": p.url, "title": (await p.title())[:150],
-                    "tab": self.selected, "tabs": await self._tabs(),
+            title=(await p.title())[:150]
+            tabs=await self._tabs()
+            self.require_preview(revision)
+            return {"url": p.url, "title": title,
+                    "tab": self.selected, "tabs": tabs,"preview_revision":revision,
                     "viewport": viewport, "view_mode": self.view_mode,
                     "mcp_grant_remaining": self.mcp_grant_remaining(),
                     "mcp_unattended": ai_policy.unattended(),
@@ -212,6 +263,7 @@ class BrowserController:
         await asyncio.wait_for(asyncio.to_thread(validate_target, url), timeout=5)
         async with self.lock:
             page = self._page()
+            self.invalidate_preview()
             await self._clear_element_refs()
             # A navigation that becomes an attachment is reported by Playwright
             # as an exception. Only an actual observed download event permits
@@ -252,7 +304,7 @@ class BrowserController:
         async with self.lock:
             return await inspect(self._page(),query,previous_digest,tables,research,reader_limit,previous_result_digest)
 
-    async def screenshot(self, image_format: str = "png", quality: int = 65) -> bytes:
+    async def screenshot(self, image_format: str = "png", quality: int = 65, revision=None) -> bytes:
         # JPEG reduces Tailnet mobile refresh bandwidth/CPU; PNG remains available
         # for precise MCP screenshots and export.
         if image_format not in ("png", "jpeg"):
@@ -260,6 +312,7 @@ class BrowserController:
         if quality not in (45,65,80) or (image_format == "png" and quality != 65):
             raise ValueError("Unsupported preview quality")
         async with self.lock:
+            self.require_preview(revision)
             params = {"type": image_format, "full_page": False, "timeout": 15000}
             if image_format == "jpeg":
                 params["quality"] = quality
@@ -269,7 +322,9 @@ class BrowserController:
             # Only the known transient compositor capture error is retryable.
             # Never retry navigation, clicks, closed pages or generic failures.
             try:
-                return await page.screenshot(**params)
+                result=await page.screenshot(**params)
+                self.require_preview(revision)
+                return result
             except Error as exc:
                 if "Protocol error (Page.captureScreenshot): Unable to capture screenshot" not in str(exc):
                     raise
@@ -279,13 +334,17 @@ class BrowserController:
                 if page.is_closed() or self._page() is not page or page.url!=url:
                     raise
                 params["timeout"]=2000
-                return await page.screenshot(**params)
+                self.require_preview(revision)
+                result=await page.screenshot(**params)
+                self.require_preview(revision)
+                return result
 
     async def history(self, direction: str) -> str:
         if direction not in ("back", "forward", "reload"):
             raise ValueError("Unknown history action")
         async with self.lock:
             page = self._page()
+            self.invalidate_preview()
             await self._clear_element_refs()
             if direction == "back":
                 await page.go_back(wait_until="domcontentloaded", timeout=15000)
@@ -301,6 +360,7 @@ class BrowserController:
         dims = {"width": 390, "height": 844} if mode == "compact" else {"width": self.width, "height": self.height}
         async with self.lock:
             # Keep tab's viewport separate from browser context and profile.
+            self.invalidate_preview()
             await self._page().set_viewport_size(dims)
             self.view_mode = mode
             return dims
@@ -419,8 +479,10 @@ class BrowserController:
                 await self._clear_element_refs()
             return page.url
 
-    async def click(self, x: float | None = None, y: float | None = None, selector: str | None = None, epoch: int | None = None) -> str:
+    async def click(self, x: float | None = None, y: float | None = None, selector: str | None = None, epoch: int | None = None, revision=None) -> str:
         async with self.lock:
+            self.require_preview(revision)
+            self.invalidate_preview()
             page = self._page()
             if selector:
                 target = await self._referenced_element(selector,page,epoch) if selector.startswith("ref:") else page.locator(selector).first
@@ -444,6 +506,7 @@ class BrowserController:
         if len(text) > 5000:
             raise ValueError("Text exceeds 5000 characters")
         async with self.lock:
+            self.invalidate_preview()
             page = self._page()
             if selector:
                 target = await self._referenced_element(selector,page,epoch) if selector.startswith("ref:") else page.locator(selector).first
@@ -462,16 +525,19 @@ class BrowserController:
         if len(key) > 40 or key not in {"Enter","Tab","Escape","Backspace","Delete","ArrowUp","ArrowDown","ArrowLeft","ArrowRight","PageDown","PageUp","Home","End","ControlOrMeta+A"}:
             raise ValueError("Key not permitted")
         async with self.lock:
+            self.invalidate_preview()
             try:
                 await self._page().keyboard.press(key)
             finally:
                 await self._clear_element_refs()
             return self._page().url
 
-    async def scroll(self, dy: int, x: float | None = None, y: float | None = None) -> str:
+    async def scroll(self, dy: int, x: float | None = None, y: float | None = None, revision=None) -> str:
         if not isinstance(dy,int) or abs(dy)>1600:
             raise ValueError("Scroll must be an integer within 1600 pixels")
         async with self.lock:
+            self.require_preview(revision)
+            self.invalidate_preview()
             page = self._page()
             if x is not None or y is not None:
                 view = page.viewport_size or {"width": self.width, "height": self.height}
@@ -488,14 +554,21 @@ class BrowserController:
             page = await self.context.new_page()
             if self.view_mode == "compact":
                 await page.set_viewport_size({"width": 390, "height": 844})
-            self.selected=len(self.context.pages)-1
+            pages=self.context.pages
+            if page not in pages or pages.index(page)>=5:
+                if page in pages:
+                    await page.close(run_before_unload=False)
+                raise ValueError("Maximum of five tabs")
+            self.selected=pages.index(page)
+            self.invalidate_preview()
             return self.selected
 
     async def tab_select(self, index: int) -> int:
         async with self.lock:
-            if not 0<=index<len(self.context.pages):
+            if not 0<=index<min(5,len(self.context.pages)):
                 raise ValueError("Invalid tab")
             self.selected=index
+            self.invalidate_preview()
             viewport = self._page().viewport_size
             self.view_mode = "compact" if viewport and viewport.get("width") == 390 else "desktop"
             return index
@@ -504,6 +577,7 @@ class BrowserController:
         async with self.lock:
             page=self._page()
             self.tab_labels.pop(page,None)
+            self.invalidate_preview()
             if len(self.context.pages) <= 1:
                 await page.goto("about:blank")
                 return 0

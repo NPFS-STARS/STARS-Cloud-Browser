@@ -8,6 +8,18 @@ import sys
 from pathlib import Path
 
 MAX_BYTES = 8 * 1024 * 1024
+MAX_OUTPUT = 160000
+
+
+async def bounded_output(reader):
+    result=bytearray()
+    while True:
+        chunk=await reader.read(min(16384,MAX_OUTPUT+1-len(result)))
+        if not chunk:
+            return bytes(result)
+        result.extend(chunk)
+        if len(result)>MAX_OUTPUT:
+            raise ValueError('PDF parser output limit exceeded')
 
 
 async def inspect_download(store, ident, start=1, count=3, query=None):
@@ -31,17 +43,34 @@ async def inspect_download(store, ident, start=1, count=3, query=None):
         stderr=asyncio.subprocess.DEVNULL,
         env={"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"},
         cwd="/tmp")
+    async def send_input():
+        try:
+            proc.stdin.write(data)
+            await proc.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            proc.stdin.close()
+
+    tasks=[asyncio.create_task(send_input()),asyncio.create_task(bounded_output(proc.stdout)),
+           asyncio.create_task(proc.wait())]
     try:
-        out, _ = await asyncio.wait_for(proc.communicate(data), timeout=6)
-    except (asyncio.TimeoutError, asyncio.CancelledError):
+        _,out,_=await asyncio.wait_for(asyncio.gather(*tasks),timeout=6)
+    finally:
         if proc.returncode is None:
             try:
                 proc.kill()
             except ProcessLookupError:
                 pass
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks,return_exceptions=True)
+        # Drain only after termination; no unbounded accumulation.
+        while await proc.stdout.read(16384):
+            pass
         await proc.wait()
-        raise
-    if proc.returncode or len(out) > 160000:
+    if proc.returncode:
         raise ValueError("PDF parsing failed or exceeded resource limits")
     try:
         result = json.loads(out)

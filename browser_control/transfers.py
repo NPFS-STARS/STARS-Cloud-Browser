@@ -232,7 +232,7 @@ class TransferStore:
 
     def observe_download(self, download: Any) -> None:
         # A retired store never accepts late callbacks from an old page.
-        if not self.accepting:
+        if not self.accepting or len(self.tasks)>=MAX_FILES:
             return
         task = asyncio.create_task(self.add_download(download))
         self.tasks.add(task)

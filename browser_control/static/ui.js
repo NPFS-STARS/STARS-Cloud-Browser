@@ -22,6 +22,7 @@ let currentPage = null;
 let statusLatencyMs = null;
 let frameReady = false;
 let frameTarget = null;
+let previewRevision = null;
 let viewerEpoch = 0;
 let commandBusy = false;
 let snapshotStarted = 0;
@@ -45,7 +46,7 @@ async function api(path, options = {}) {
 async function command(op, args = {}) {
   return (await api('/api/command', {
     method: 'POST', headers: { 'Content-Type':'application/json', 'X-STARS-BROWSER-UI':'1', ...(manualOwned ? {'X-Stars-Manual':'1'} : {}) },
-    body: JSON.stringify({ op, ...args })
+    body: JSON.stringify({ op, ...args, ...(['click','scroll'].includes(op) && ('x' in args || 'y' in args) ? {preview_revision:previewRevision} : {}) })
   })).json();
 }
 async function execute(op, args = {}) {
@@ -55,6 +56,7 @@ async function execute(op, args = {}) {
   try {
     const result=await command(op, args);
     if (epoch !== viewerEpoch) return;
+    stopPreview();
     if (['tab_new','tab_select','tab_close','back','forward','reload','viewport'].includes(op)) {
       frameReady = false;
       stopPreview();
@@ -68,6 +70,7 @@ async function execute(op, args = {}) {
   finally { commandBusy = false; }
 }
 function clearViewerContent() {
+  previewRevision = null;
   currentPage = null;
   checkpointTabs = [];
   $('checkpointsList').replaceChildren();
@@ -122,7 +125,8 @@ async function refresh() {
       return;
     }
     const nextViewport = data.viewport || viewport;
-    const nextTarget = JSON.stringify([data.tab,data.url,nextViewport.width,nextViewport.height]);
+    previewRevision = typeof data.preview_revision==='string' ? data.preview_revision : null;
+    const nextTarget = JSON.stringify([data.tab,data.url,nextViewport.width,nextViewport.height,previewRevision]);
     if (frameTarget !== nextTarget) stopPreview();
     frameTarget = nextTarget;
     currentPage = {url:data.url,title:data.title || ''};
@@ -260,7 +264,7 @@ $('snapshot').addEventListener('click', () => {
   refresh();
 });
 function canPreview() {
-  return previewAllowed && !document.hidden && (!privacyActive || manualOwned);
+  return previewAllowed && !!previewRevision && !document.hidden && (!privacyActive || manualOwned);
 }
 function stopPreview() {
   clearTimeout(previewTimer);
@@ -285,7 +289,7 @@ function requestSnapshot() {
   frameReady = false;
   // Same-origin image; never introduce a blob URL or weaken CSP.
   snapshotStarted=performance.now();
-  $('screen').src = '/api/screenshot?format=jpeg&refresh=' + Date.now() + '&quality=' + previewQuality();
+  $('screen').src = '/api/screenshot?format=jpeg&refresh=' + Date.now() + '&quality=' + previewQuality() + '&revision=' + encodeURIComponent(previewRevision);
   previewTimer = setTimeout(() => {
     if (snapshotPending) {
       stopPreview();
@@ -311,7 +315,7 @@ function syncLive() {
     stopPreview();
     liveConnected = true;
     previewLabel('Connecting live…');
-    $('screen').src = `/api/live?fps=${Number($('liveFps').value)}&quality=${previewQuality()}`;
+    $('screen').src = `/api/live?fps=${Number($('liveFps').value)}&quality=${previewQuality()}&revision=${encodeURIComponent(previewRevision)}`;
     previewTimer = setTimeout(() => {
       if (!liveConnected || !canPreview()) return;
       if ($('screen').naturalWidth > 0) {
