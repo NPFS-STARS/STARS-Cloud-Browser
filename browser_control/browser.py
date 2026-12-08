@@ -70,12 +70,18 @@ class BrowserController:
     def ready(self) -> bool:
         return self.context is not None and not self.context_closed
 
-    async def page_readiness(self) -> dict:
-        """Bounded observation only; no arbitrary user-supplied JavaScript."""
+    async def page_readiness(self, wait_ms: int = 0) -> dict:
+        """Bounded document readiness only. Never executes website actions."""
+        if type(wait_ms) is not int or not 0<=wait_ms<=2000:
+            raise ValueError("Readiness wait must be 0–2000 ms")
         async with self.lock:
-            state = await asyncio.wait_for(
-                self._page().evaluate("() => document.readyState"), timeout=3)
-            return {"document_state": state if state in ("loading", "interactive", "complete") else "unknown"}
+            page=self._page()
+            deadline=time.monotonic()+wait_ms/1000
+            while True:
+                state=await asyncio.wait_for(page.evaluate("() => document.readyState"),timeout=3)
+                if state in ("interactive","complete") or time.monotonic()>=deadline:
+                    return {"document_state":state if state in ("loading","interactive","complete") else "unknown"}
+                await asyncio.sleep(min(0.1,max(0,deadline-time.monotonic())))
 
     async def clear_sensitive_tabs(self) -> None:
         """Neutral handoff: close all sensitive tabs before resuming AI.
@@ -192,10 +198,10 @@ class BrowserController:
             body = (await p.locator("body").inner_text(timeout=10000))[:16000]
             return f"Title: {title}\nURL: {p.url}\nPage text (untrusted):\n{body}"
 
-    async def inspect_page(self, query=None, previous_digest=None, tables=False):
+    async def inspect_page(self, query=None, previous_digest=None, tables=False, research=False):
         from .inspection import inspect
         async with self.lock:
-            return await inspect(self._page(),query,previous_digest,tables)
+            return await inspect(self._page(),query,previous_digest,tables,research)
 
     async def screenshot(self, image_format: str = "png", quality: int = 65) -> bytes:
         # JPEG reduces Tailnet mobile refresh bandwidth/CPU; PNG remains available
@@ -260,8 +266,10 @@ class BrowserController:
     async def elements(self, references: bool = False, epoch: int | None = None) -> list[dict[str, Any]]:
         """Read bounded visible DOM metadata, optionally retaining exact element handles."""
         script = """(retain = false) => {
-              const nodes = Array.from(document.querySelectorAll(
-                'a,button,input,select,textarea,[role="button"],[role="link"]')).slice(0,160);
+              const found=document.querySelectorAll(
+                'a,button,input,select,textarea,[role="button"],[role="link"]');
+              const nodes=[];
+              for(let i=0;i<Math.min(found.length,160);i++) nodes.push(found[i]);
               return nodes.filter(el => el.getClientRects().length &&
                 getComputedStyle(el).visibility !== 'hidden').slice(0,retain ? 16 : 80).map(el => {
                 let cur=el, parts=[];
@@ -285,6 +293,8 @@ class BrowserController:
                 const associated = Array.from(el.labels || []).slice(0,8)
                   .map(textOnly).join(' ').trim();
                 const data = {tag:el.tagName.toLowerCase(), role:(el.getAttribute('role')||'').slice(0,32),
+                  disabled:el.matches(':disabled') || el.getAttribute('aria-disabled')==='true',
+                  required:el.hasAttribute('required') || el.getAttribute('aria-required')==='true',
                   label:(referenced||el.getAttribute('aria-label')||associated||
                     el.getAttribute('placeholder')||textOnly(el)||el.getAttribute('alt')||'')
                     .trim().replace(/\\s+/g,' ').slice(0,100),

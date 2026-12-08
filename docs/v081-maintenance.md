@@ -29,3 +29,7 @@ Optional bounded text search, top-level table extraction and sample-digest compa
 ## Consolidated release acceptance
 
 PR28 viewer regression and cgroup memory composition evidence incorporated into the adaptive-viewer candidate at the 1536 MiB ceiling. Test fixed preview quality choices, indeterminate downloads, unavailable-browser versus viewer failure, and status-only recovery. Bounded inspection avoids converting full table row/cell collections into arrays, excludes nested table data from outer cells, skips transparent text where supported, and explicitly marks incomplete search coverage. Physical phone and production cutover remain distinct acceptance gates.
+
+## Research and integrity follow-up
+
+Optional research output joins the observed URL/title, bounded visible headings, heuristic article/main text and existing search excerpts. All page-derived strings remain untrusted. Optional label filtering and disabled/required flags are partial semantic metadata, not a complete accessibility tree. Document readiness wait is bounded to 2 seconds of polling, with a separate bounded page evaluation; no arbitrary condition evaluator. Existing authenticated download chunks add full-file and chunk SHA-256, optional smaller gzip payloads and uncompressed offsets. No extra dependencies. Capability reporting explicitly distinguishes unimplemented PDF parsing and persistent checkpoints. Download resume is existing offset-based staging only, not persistent transfer recovery. Further qualification required.

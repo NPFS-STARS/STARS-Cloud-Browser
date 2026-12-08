@@ -344,3 +344,25 @@ async def test_download_timeout_cancels_and_removes_partial_copy(tmp_path, monke
     assert download.cancelled
     assert (await store.list())[0]["state"] == "failed"
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_download_digest_and_opt_in_compression(tmp_path):
+    import gzip,hashlib,base64
+    data=b"synthetic text row\n"*1000
+    class Download:
+        suggested_filename="fixture.txt"
+        async def save_as(self,path):
+            from pathlib import Path
+            Path(path).write_bytes(data)
+    store=TransferStore(tmp_path/"digest")
+    await store.add_download(Download())
+    row=(await store.list())[0]
+    assert row["sha256"]==hashlib.sha256(data).hexdigest()
+    plain=await store.read_chunk(row["id"])
+    assert plain["encoding"]=="identity" and base64.b64decode(plain["data_base64"])==data
+    packed=await store.read_chunk(row["id"],offset=7,compress=True)
+    assert packed["encoding"]=="gzip" and gzip.decompress(base64.b64decode(packed["data_base64"]))==data[7:]
+    assert packed["chunk_sha256"]==hashlib.sha256(data[7:]).hexdigest()
+    assert packed["file_sha256"]==row["sha256"] and packed["next_offset"]==len(data)
+    await store.close()
