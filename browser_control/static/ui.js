@@ -16,6 +16,8 @@ let manualTimer;
 let manualBusy = false;
 let gesture = null;
 let scrollBusy = false;
+let addressDirty = false;
+let navigating = false;
 
 async function api(path, options = {}) {
   const res = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...options });
@@ -55,7 +57,9 @@ async function refresh() {
       return;
     }
     viewport = data.viewport || viewport;
-    if (document.activeElement !== $('url')) $('url').value = data.url === 'about:blank' ? '' : data.url;
+    if (!addressDirty && !navigating && document.activeElement !== $('url')) {
+      $('url').value = data.url === 'about:blank' ? '' : data.url;
+    }
     const tabs = $('tabs');
     const labels = data.tabs.map(t => (t.title || 'New tab').slice(0, 30));
     if (tabs.options.length !== labels.length || labels.some((v, i) => tabs.options[i]?.text !== v)) {
@@ -88,7 +92,32 @@ async function refresh() {
 }
 const bind = (id, op, args = () => ({})) => $(id).addEventListener('click', () => execute(op, args()));
 bind('back','back'); bind('forward','forward'); bind('refresh','reload');
-bind('go','navigate', () => ({ url:$('url').value }));
+$('url').addEventListener('input', () => { addressDirty = true; });
+$('go').addEventListener('click', async () => {
+  if (navigating) return;
+  const address = $('url').value.trim();
+  if (!address) { showStatus('Enter a website address'); return; }
+  navigating = true;
+  $('go').disabled = true;
+  $('url').readOnly = true;
+  try {
+    const result = await command('navigate', {url:address});
+    $('url').value = result.url === 'about:blank' ? '' : result.url;
+    addressDirty = false;
+    await refresh();
+    if (result.download_started) {
+      await listFiles();
+      showStatus('Download started · see File transfers');
+    }
+  } catch (err) {
+    addressDirty = true;
+    showStatus(`Error: ${err.message}`);
+  } finally {
+    navigating = false;
+    $('go').disabled = false;
+    $('url').readOnly = false;
+  }
+});
 bind('new','tab_new'); bind('close','tab_close');
 $('send').addEventListener('click', async () => {
   const text = $('typing').value;
@@ -104,7 +133,10 @@ bind('up','scroll', () => ({ dy:-650 }));
 bind('down','scroll', () => ({ dy:650 }));
 $('viewport').addEventListener('click', () => execute('viewport',{mode:$('viewport').textContent === 'Desktop' ? 'compact':'desktop'}));
 $('tabs').addEventListener('change', () => execute('tab_select',{index:Number($('tabs').value)}));
-$('url').addEventListener('keydown', e => { if(e.key === 'Enter') $('go').click(); });
+$('url').addEventListener('keydown', e => {
+  if(e.key === 'Enter') { e.preventDefault(); $('go').click(); }
+  if(e.key === 'Escape') { addressDirty = false; $('url').blur(); refresh(); }
+});
 $('typing').addEventListener('keydown', e => { if(e.key === 'Enter') $('send').click(); });
 $('snapshot').addEventListener('click', () => {
   if (previewAllowed && !document.hidden && !wantLive) requestSnapshot();

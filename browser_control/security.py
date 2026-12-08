@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import ipaddress
 import os
+import re
 import secrets
 import socket
 import time
@@ -15,6 +16,35 @@ from fastapi import HTTPException, Request
 
 class UnsafeURL(ValueError):
     pass
+
+
+def normalize_address(address: str) -> str:
+    """Accept a bare DNS hostname as HTTPS without changing its destination.
+
+    Explicit HTTP(S) URLs keep their scheme. Do not guess www, search terms,
+    credentials, local addresses or a different origin. The normal destination
+    validator and backend origin policy still apply to the result.
+    """
+    if not isinstance(address, str) or len(address) > 2048 or any(ord(c) < 32 or ord(c) == 127 for c in address):
+        raise UnsafeURL("Invalid URL")
+    address = address.strip()
+    if not address or any(c.isspace() for c in address) or "\\" in address:
+        raise UnsafeURL("Enter a public website address")
+    if re.match(r"(?i)^https?://", address):
+        return address
+    # Only an unambiguous bare DNS name, optionally with path/query/fragment.
+    # Unsupported schemes and ambiguous input must not become HTTPS URLs.
+    host = re.match(r"^([^/?#]+)", address)
+    if not host or not re.fullmatch(
+        r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+"
+        r"[A-Za-z](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?(?::(?:80|443))?",
+        host.group(1),
+    ):
+        raise UnsafeURL("Enter a public domain or an explicit HTTP(S) URL")
+    normalized = "https://" + address
+    if len(normalized) > 2048:
+        raise UnsafeURL("Invalid URL")
+    return normalized
 
 
 def _public_address(ip: str) -> bool:

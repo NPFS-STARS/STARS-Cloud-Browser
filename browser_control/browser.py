@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .security import UnsafeURL, validate_target
+from .security import UnsafeURL, normalize_address, validate_target
 from .transfers import TransferStore
 from . import ai_policy
 from .backend_config import BackendConfig
@@ -136,6 +136,7 @@ class BrowserController:
                     "mcp_unattended_configured": ai_policy.configured()}
 
     async def navigate(self, url: str) -> dict[str, Any]:
+        url = normalize_address(url)
         if self.backend is not None:
             self.backend.check_url(url)
         await asyncio.wait_for(asyncio.to_thread(validate_target, url), timeout=5)
@@ -321,4 +322,6 @@ class BrowserController:
                 return 0
             await self._page().close()
             self.selected=min(self.selected,len(self.context.pages)-1)
+            viewport = self._page().viewport_size
+            self.view_mode = "compact" if viewport and viewport.get("width") == 390 else "desktop"
             return self.selected
