@@ -12,6 +12,7 @@ class ManualControl:
         self.lock = asyncio.Lock()
         self.owner = None
         self.until = 0.0
+        self.epoch = 0
         self.privacy = privacy
         self.intervention = intervention
         # In-memory fallback is for isolated unit tests; production supplies a durable latch.
@@ -54,11 +55,13 @@ class ManualControl:
         self._set_intervention(True)
         self.owner = None
         self.until = 0.0
+        self.epoch += 1
 
     async def request_human(self):
         async with self.lock:
             if not self.private() and not self.active():
                 self._set_intervention(True)
+                self.epoch += 1
             return self.control_state()
 
     async def change(self, session, action, scrub=None, authorize=None):
@@ -104,6 +107,7 @@ class ManualControl:
             else:
                 self.owner = self._digest(session)
                 self.until = time.monotonic() + self.TTL
+            self.epoch += 1
             return self.status(session)
 
     def status(self, session=""):

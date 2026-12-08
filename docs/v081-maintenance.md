@@ -5,3 +5,11 @@ Includes PR23 preview/download/form-label corrections and PR24 HTTPS address ent
 No automatic replay, no arbitrary script or multi-action mutation batch. The diagnostics show last observed authenticated MCP activity, not tunnel health. Search sends text only after explicit confirmation. Bookmarks are stored in the existing protected SQLite volume; no writes during private handoff. Do not bookmark secret-bearing paths. Do not assume a page is interactable merely because document.readyState is complete. Selectors can still become stale when a page changes.
 
 Still to qualify: physical phone preview, exact release artifact, prolonged endurance beyond the new 60-cycle probe, actual crash recovery versus deliberate closure, and startup-guard integration, explicit external tunnel diagnostics. A new source revision requires independent release review; retain existing working production image. No release approval or deployment is implied by these changes.
+
+## Release identity and bounded tab operation
+
+The candidate archive is `0.8.1-chromium.tar.gz`, tag `stars-cloud-browser:0.8.1-local`, with an explicit version passed to the bundle verifier. Historical RC1 verification remains supported. The health endpoint returns 503 if the browser context is unavailable. `browser_tabs` optionally accepts a viewport mode when creating/selecting a tab, reducing local UI round trips without accepting arbitrary action sequences. Existing default tool calls remain valid. Tunnel state is verified by host-side diagnostics, never by giving the browser container host access.
+
+## Exact element references
+
+Optional element inspection retains at most 16 browser-native handles for 120 seconds, bound to the current tab, URL and manual-control epoch. A new reference inspection invalidates the previous set; detached elements fail instead of silently selecting a replacement. Existing single click/fill grant checks remain required. No arbitrary action-list executor or script evaluation tool has been added. The disposable graphical smoke now checks replacement and handoff invalidation.

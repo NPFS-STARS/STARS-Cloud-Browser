@@ -156,18 +156,18 @@ jobs:
           test "$(docker image inspect --format '{{.Id}}' stars-ai-first-test)" = "$image_id"
           test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image_id")" = "$revision"
           mkdir -p candidate
-          docker tag "$image_id" stars-cloud-browser:0.8.0-rc1-local
-          docker image save stars-cloud-browser:0.8.0-rc1-local | gzip -n > candidate/0.8.0-rc1-chromium.tar.gz
+          docker tag "$image_id" stars-cloud-browser:0.8.1-local
+          docker image save stars-cloud-browser:0.8.1-local | gzip -n > candidate/0.8.1-chromium.tar.gz
           docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges:true --entrypoint dpkg-query "$image_id" -W > candidate/debian-packages.txt
           docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges:true --entrypoint python "$image_id" -m pip freeze > candidate/python-packages.txt
-          printf 'revision=%s\nimage_id=%s\ntag=stars-cloud-browser:0.8.0-rc1-local\nrun=%s\nqualification=offline-only\n' "$revision" "$image_id" "$GITHUB_RUN_ID" > candidate/manifest.txt
-          (cd candidate && sha256sum 0.8.0-rc1-chromium.tar.gz debian-packages.txt python-packages.txt manifest.txt > SHA256SUMS)
-          python3 scripts/check_candidate_bundle.py candidate --revision "$revision" --run "$GITHUB_RUN_ID" --image-id "$image_id"
+          printf 'revision=%s\nimage_id=%s\ntag=stars-cloud-browser:0.8.1-local\nrun=%s\nqualification=offline-only\n' "$revision" "$image_id" "$GITHUB_RUN_ID" > candidate/manifest.txt
+          (cd candidate && sha256sum 0.8.1-chromium.tar.gz debian-packages.txt python-packages.txt manifest.txt > SHA256SUMS)
+          python3 scripts/check_candidate_bundle.py candidate --revision "$revision" --run "$GITHUB_RUN_ID" --image-id "$image_id" --version 0.8.1
       - name: Upload accepted Chromium candidate
         if: matrix.engine == 'chromium'
         uses: actions/upload-artifact@v4
         with:
-          name: stars-cloud-browser-0.8.0-rc1-chromium
+          name: stars-cloud-browser-0.8.1-chromium
           path: candidate/
           if-no-files-found: error
           retention-days: 7

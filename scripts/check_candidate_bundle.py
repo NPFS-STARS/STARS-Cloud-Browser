@@ -84,22 +84,25 @@ def debian_line(line):
     return m[1], m[2]
 
 
-def verify(root, revision, run, image):
+def verify(root, revision, run, image, version="0.8.0-rc1"):
+    require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-rc[1-9][0-9]*)?",version) is not None, "Invalid expected release version")
+    archive = version + "-chromium.tar.gz"
+    payloads = {archive, "debian-packages.txt", "python-packages.txt", "manifest.txt"}
     root = Path(root)
     require(root.is_dir() and not root.is_symlink(), "Invalid bundle directory")
     require(re.fullmatch(r"[0-9a-f]{40}", revision) is not None, "Invalid expected revision")
     require(re.fullmatch(r"[1-9][0-9]*", str(run)) is not None, "Invalid expected run")
     require(re.fullmatch("sha256:" + HEX, image) is not None, "Invalid expected image ID")
-    require({p.name for p in root.iterdir()} == PAYLOADS | {"SHA256SUMS"},
+    require({p.name for p in root.iterdir()} == payloads | {"SHA256SUMS"},
             "Unexpected or missing bundle files")
     checks = unique_lines(metadata(root / "SHA256SUMS"), checksum_line)
-    require(set(checks) == PAYLOADS, "Wrong checksum coverage")
-    for name in sorted(PAYLOADS):
-        require(digest(root / name, MAX_ARCHIVE if name == ARCHIVE else MAX_META)
+    require(set(checks) == payloads, "Wrong checksum coverage")
+    for name in sorted(payloads):
+        require(digest(root / name, MAX_ARCHIVE if name == archive else MAX_META)
                 == checks[name], "Payload checksum mismatch: " + name)
     manifest = unique_lines(metadata(root / "manifest.txt"), manifest_line)
     require(manifest == {"revision": revision, "run": str(run), "image_id": image,
-                         "tag": "stars-cloud-browser:0.8.0-rc1-local",
+                         "tag": "stars-cloud-browser:" + version + "-local",
                          "qualification": "offline-only"}, "Manifest identity mismatch")
     python = unique_lines(metadata(root / "python-packages.txt"), python_line)
     debian = unique_lines(metadata(root / "debian-packages.txt"), debian_line)
@@ -122,9 +125,10 @@ def main():
     p.add_argument("--revision", required=True)
     p.add_argument("--run", required=True)
     p.add_argument("--image-id", required=True)
+    p.add_argument("--version", default="0.8.0-rc1")
     args = p.parse_args()
     try:
-        result = verify(args.directory, args.revision, args.run, args.image_id)
+        result = verify(args.directory, args.revision, args.run, args.image_id, args.version)
     except (ValueError, OSError, UnicodeError) as exc:
         p.exit(1, "Bundle verification failed: " + type(exc).__name__ + "\n")
     print(json.dumps(result, indent=2, sort_keys=True))

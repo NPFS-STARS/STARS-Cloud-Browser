@@ -45,6 +45,20 @@ class CandidateBundleTests(unittest.TestCase):
         self.assertFalse(result["release_eligible"])
         self.assertEqual(result["image_contents"], "NOT_INSPECTED")
 
+    def test_versioned_bundle_and_wrong_version(self):
+        version="0.8.1"
+        archive=version+"-chromium.tar.gz"
+        (self.root/m.ARCHIVE).rename(self.root/archive)
+        manifest=self.root/"manifest.txt"
+        manifest.write_text(manifest.read_text().replace("0.8.0-rc1",version))
+        names={archive,"manifest.txt","python-packages.txt","debian-packages.txt"}
+        (self.root/"SHA256SUMS").write_text("".join(
+            f"{hashlib.sha256((self.root/name).read_bytes()).hexdigest()}  {name}\n"
+            for name in sorted(names)))
+        self.assertFalse(m.verify(self.root,REV,RUN,IMAGE,version)["release_eligible"])
+        with self.assertRaises(ValueError):m.verify(self.root,REV,RUN,IMAGE)
+        with self.assertRaises(ValueError):m.verify(self.root,REV,RUN,IMAGE,"../bad")
+
     def test_payload_tampering(self):
         (self.root / m.ARCHIVE).write_bytes(b"modified")
         with self.assertRaises(ValueError):

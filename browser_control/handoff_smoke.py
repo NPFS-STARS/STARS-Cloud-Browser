@@ -35,6 +35,19 @@ async def main():
         assert any(e["label"]=="Customer name" for e in elements)
         assert any(e["label"]=="Comments" for e in elements)
         assert not any("SECRET_TEST" in e["label"] or "PRIVATE_TEST" in e["label"] for e in elements)
+        rows = await tool("browser_elements").fn(references=True)
+        reference = next(e["reference"] for e in rows if e["label"] == "Initial")
+        assert await controller._referenced_element(reference,page,manual.epoch)
+        await page.locator("#button").evaluate("node => node.replaceWith(node.cloneNode(true))")
+        try:
+            await controller.click(selector=reference,epoch=manual.epoch)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Detached element reference was silently retargeted")
+        rows = await tool("browser_elements").fn(references=True)
+        live_reference = next(e["reference"] for e in rows if e["label"] == "Initial")
+        assert live_reference != reference
         initial = await tool("browser_status").fn()
         assert (await tool("browser_request_human").fn())["ai_paused"]
         for name in ("browser_snapshot", "browser_screenshot", "browser_status", "browser_files"):
@@ -53,6 +66,12 @@ async def main():
         await manual.change("synthetic-owner", "take")
         await manual.change("synthetic-owner", "release")
         assert controller._page() is page
+        try:
+            await controller.click(selector=live_reference,epoch=manual.epoch)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Reference survived the private handoff epoch")
         assert (await tool("browser_status").fn())["url"] == initial["url"]
         assert "Human clicked" in await tool("browser_snapshot").fn()
         await manual.change("synthetic-owner", "secure_take")
