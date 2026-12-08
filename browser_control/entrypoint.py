@@ -1,5 +1,6 @@
 """Launch Uvicorn with a bounded, graceful graphical supervisor."""
 import os
+import fcntl
 import signal
 import subprocess
 import sys
@@ -30,10 +31,24 @@ def serve_graphical(fd):
     return 0
 
 
+def shutdown_pipe():
+    # Debian xvfb-run reserves fd 3 and closes it before invoking the client.
+    # Preserve an independent high-numbered descriptor across that wrapper.
+    reader,writer=os.pipe()
+    try:
+        safe_reader=fcntl.fcntl(reader,fcntl.F_DUPFD_CLOEXEC,10)
+    except BaseException:
+        os.close(writer)
+        raise
+    finally:
+        os.close(reader)
+    return safe_reader,writer
+
+
 def graphical():
     # Retain xvfb-run's authenticated local display setup and cleanup.
     # The private inherited pipe asks only the service to drain first.
-    reader,writer=os.pipe()
+    reader,writer=shutdown_pipe()
     proc=None
     requested=False
     deadline=None

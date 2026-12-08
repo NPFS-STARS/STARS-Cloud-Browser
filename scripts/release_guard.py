@@ -367,14 +367,20 @@ def stop(proc):
             os.killpg(proc.pid,signal.SIGKILL)
             proc.wait(timeout=5)
     log=proc.shutdown_log
-    try:
-        log.seek(max(0,log.seek(0,2)-65536))
-        tail=log.read(65536)
-        need(not forced and proc.returncode in (0,-signal.SIGTERM) and
-             b"Application shutdown complete" in tail,"graceful service shutdown not verified")
-        print("STARS_GRACEFUL_STOP_OK",flush=True)
-    finally:
-        log.close()
+    if not log.closed:
+        try:
+            log.seek(max(0,log.seek(0,2)-65536))
+            tail=log.read(65536)
+            completed=b"Application shutdown complete" in tail
+            print("STARS_STOP_EVIDENCE", {"forced":forced,"exit":proc.returncode,
+                  "shutdown_started":b"Shutting down" in tail,
+                  "shutdown_completed":completed,
+                  "relay_exception":b"Exception in thread" in tail},flush=True)
+            need(not forced and proc.returncode in (0,-signal.SIGTERM) and
+                 completed,"graceful service shutdown not verified")
+            print("STARS_GRACEFUL_STOP_OK",flush=True)
+        finally:
+            log.close()
     # Prove the old listener is gone before accepting a new process.
     for _ in range(50):
         with socket.socket() as sock:
