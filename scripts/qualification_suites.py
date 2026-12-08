@@ -12,14 +12,14 @@ SUITES={
         "test_firewall_public_subnet.py", "test_passkeys.py",
         "test_pdf_inspect.py", "test_request_limits.py",
         "test_secure_auth.py", "test_security.py",
-        "test_slim_container.py", "test_wheel_lock.py",
+        "test_slim_container.py", "test_wheel_lock.py", "test_transaction_integrity.py",
     ),
     "B": (
         "test_ai_first_handoff.py", "test_controller.py",
         "test_element_references.py", "test_inspection.py",
         "test_manual_control.py", "test_privacy_races.py",
         "test_recovery_fail_closed.py", "test_screenshot_contract.py",
-        "test_transfers_stream.py",
+        "test_transfers_stream.py", "test_transaction_resilience.py",
     ),
     "C": (
         "test_browser_host_health.py", "test_candidate_bundle.py",
@@ -27,7 +27,7 @@ SUITES={
         "test_deployment.py", "test_external_adapters.py",
         "test_maintenance.py", "test_offline_release.py",
         "test_recovery_host_preflight.py", "test_release_acceptance.py",
-        "test_release_guard.py",
+        "test_release_guard.py", "test_transaction_lifecycle.py",
     ),
 }
 
