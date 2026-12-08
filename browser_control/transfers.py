@@ -164,7 +164,7 @@ class TransferStore:
                 with rec.path.open('rb') as saved:
                     saved.seek(offset)
                     if saved.read(len(raw))!=raw:
-                        raise ValueError('Upload resend does not match committed bytes')
+                        raise ValueError('Upload offset mismatch: resend does not match committed bytes')
                 return rec.summary()
             if rec.size + len(raw) > MAX_FILE_BYTES:
                 raise ValueError('File exceeds 16 MiB limit')
