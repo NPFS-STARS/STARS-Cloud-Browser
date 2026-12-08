@@ -216,7 +216,7 @@ def reference_container():
         "Mounts":[{"Type":"volume","Name":name,"Destination":dest,"RW":True} for name,dest in g.VOLUMES]}
 
 @pytest.mark.parametrize("field,value",[
-    ("Privileged",True),("CapAdd",["SYS_ADMIN"]),("Memory",0),("PidsLimit",0),("PidsLimit",257),("PidsLimit",-1),
+    ("Privileged",True),("CapAdd",["SYS_ADMIN"]),("Memory",0),("Memory",1610612737),("PidsLimit",0),("PidsLimit",257),("PidsLimit",-1),
     ("NanoCpus",0),("NetworkMode","host"),("PidMode","host"),("IpcMode","host"),
     ("PublishAllPorts",True),("SecurityOpt",["no-new-privileges:true","seccomp=unconfined"]),
     ("Devices",[{"PathOnHost":"/dev/sda"}]),("DeviceRequests",[{}])])

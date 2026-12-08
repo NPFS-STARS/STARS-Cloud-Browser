@@ -17,3 +17,7 @@ Optional element inspection retains at most 16 browser-native handles for 120 se
 ## Viewer polish after the v0.8.1 qualified baseline
 
 Follow-up candidate: bounded status request timeout, stale-response epoch checks across owner handoff and visibility transitions, clearing visible private data on disconnect/release, rejecting coordinate input until an image has loaded with matching viewport dimensions, preview reset on tab/address/viewport changes, single local navigation/control operation at a time, compact mobile search row and bookmark layout. These viewer checks reduce stale-image mistakes but do not make arbitrary website actions transactional; server permissions remain authoritative. No changes to container privileges, network, or authentication.
+
+## Permanent memory envelope
+
+Owner requested 1.5 GiB (1536 MiB, 1610612736 bytes). Compose defaults and qualification runs now use this ceiling, with CPU, PID, shared-memory and containment limits unchanged. Offline stopped upgrades explicitly bind the old ceiling using `memory_upgrade_from_mib` before rendering the new Compose and candidate boundary. The previous live journal is not altered by a source change. Historical evidence at 1200 MiB remains historical, not a claim that the new envelope was deployed.

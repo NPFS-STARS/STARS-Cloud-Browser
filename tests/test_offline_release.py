@@ -42,7 +42,7 @@ def fixture(monkeypatch,tmp_path,baseline):
             "HostConfig":{"ReadonlyRootfs":True,"Privileged":False,"CapAdd":None,"RestartPolicy":{"Name":"no"},
                           "PortBindings":{"8811/tcp":[{"HostIp":"127.0.0.1","HostPort":"8811"}]},
                           "CapDrop":["ALL"],"SecurityOpt":["no-new-privileges:true","seccomp="+sec.read_text()],
-                          "NetworkMode":g.NETWORK,"IpcMode":"private","Memory":1258291200,"PidsLimit":pid,
+                          "NetworkMode":g.NETWORK,"IpcMode":"private","Memory":1610612736 if baseline=="absent" else 1258291200,"PidsLimit":pid,
                           "NanoCpus":1250000000,"ShmSize":268435456,"Init":True,"CgroupnsMode":"private",
                           "Runtime":"runc","PidMode":"","UsernsMode":""},
             "NetworkSettings":{"Networks":{g.NETWORK:{}}},
@@ -404,3 +404,20 @@ def test_recover_exact_never_started_failed_stage(monkeypatch,tmp_path):
     assert not current["c"]["State"]["Running"]
     with pytest.raises(g.Stop):
         o.recover_stage(plan,rp)
+
+
+def test_explicit_memory_migration_boundary(monkeypatch,tmp_path):
+    p,plan,current,calls,fault,extras,put=fixture(monkeypatch,tmp_path,"stopped")
+    p["memory_upgrade_from_mib"]=1200
+    o.validate(p)
+    old=current["c"]
+    expected=o.expected_boundary(old,p)
+    changed=copy.deepcopy(old)
+    changed["HostConfig"]["Memory"]=1610612736
+    changed["HostConfig"]["PidsLimit"]=256
+    assert expected==o.boundary_hash(changed)
+    assert old["HostConfig"]["Memory"]==1258291200
+    p["memory_upgrade_from_mib"]=1536
+    with pytest.raises(g.Stop,match="Old memory ceiling changed"):o.expected_boundary(old,p)
+    p["memory_upgrade_from_mib"]=2048
+    with pytest.raises(g.Stop,match="Invalid memory migration"):o.validate(p)

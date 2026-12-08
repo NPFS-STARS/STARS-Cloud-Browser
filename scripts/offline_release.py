@@ -77,6 +77,12 @@ def boundary_hash(c, pid=None):
 
 def expected_boundary(c,p):
     data=copy.deepcopy(c)
+    if p.get("memory_upgrade_from_mib") is not None:
+        h=data["HostConfig"]
+        old=p["memory_upgrade_from_mib"]*1048576
+        g.need(h["Memory"]==old,"Old memory ceiling changed")
+        h["Memory"]=1610612736
+        # Boundary hash retains every other field it previously bound.
     if p.get("graphical_shared",False):
         additions={"STARS_BROWSER_RENDER_MODE":"graphical","STARS_BROWSER_PROFILE_ROLE":"shared"}
         env=dict(item.split("=",1) for item in data["Config"].get("Env",[]))
@@ -109,6 +115,9 @@ def validate(p, phase="draft"):
     graphical=p.get("graphical_shared",False)
     g.need(type(graphical) is bool and (not graphical or p["baseline"]=="stopped"),
            "Invalid graphical migration")
+    memory=p.get("memory_upgrade_from_mib")
+    g.need(memory is None or (p["baseline"]=="stopped" and type(memory) is int and memory in (1200,1536)),
+           "Invalid memory migration")
     if p["baseline"]=="stopped":
         for field,pattern in (("old_tag",g.TAG),("old_image",g.DIGEST),("old_boundary_sha256",g.SHA)):
             g.need(isinstance(p.get(field),str) and pattern.fullmatch(p[field]),"Invalid "+field)
@@ -217,6 +226,10 @@ def target_texts(p):
         pattern=r"(?m)^([ \t]*pids_limit:[ \t]*)"+str(p["old_pid_limit"])+r"([ \t]*)$"
         compose,count=re.subn(pattern,lambda m:m[1]+"256"+m[2],compose)
         g.need(count==1,"PID migration not unique")
+        if p.get("memory_upgrade_from_mib") is not None:
+            pattern=r"(?m)^([ \t]*mem_limit:[ \t]*)"+str(p["memory_upgrade_from_mib"])+r"m([ \t]*)$"
+            compose,count=re.subn(pattern,lambda m:m[1]+"1536m"+m[2],compose)
+            g.need(count==1,"Memory migration not unique")
         if p.get("legacy_passkey_volume_sha256"):
             compose,count=re.subn(r"(?m)^  browser-passkeys:[ \t]*$",
                  "  browser-passkeys:\n    external: true\n    name: "+PASSKEY_VOLUME,compose)
@@ -235,6 +248,8 @@ def render(p):
            and hashlib.sha256(guard.encode()).hexdigest()==p["target_guard_sha256"],"Unapproved target configuration")
     g.need(re.findall(r"(?m)^\s*image:\s*(\S+)\s*$",compose)==[p["new_tag"]],"Wrong Compose image pin")
     g.need(re.findall(r"(?m)^\s*pids_limit:\s*(\d+)\s*$",compose)==["256"],"Wrong target PID ceiling")
+    if p.get("memory_upgrade_from_mib") is not None:
+        g.need(re.findall(r"(?m)^\s*mem_limit:\s*(\S+)\s*$",compose)==["1536m"],"Wrong target memory ceiling")
     g.need(re.findall(r"(?m)^IMAGE = '([^']+)'$",guard)==[p["new_image"]]
            and guard.count("'"+p["new_tag"]+"'")==1,"Wrong startup image pin")
     g.need(re.findall(r"(?m)^SECCOMP = '([0-9a-f]{64})'$",guard)==[p["seccomp_sha256"]],"Wrong startup seccomp pin")
@@ -298,6 +313,8 @@ def preflight(p):
     g.need(c["Image"]==p["old_image"] and c["Config"]["Image"]==p["old_tag"]
            and g.image(p["old_tag"])["Id"]==p["old_image"],"Rollback image mismatch")
     containment(c);verify_resources(c,p);g.exclusive_profile(c)
+    if p.get("memory_upgrade_from_mib") is not None:
+        g.need(c["HostConfig"]["Memory"]==p["memory_upgrade_from_mib"]*1048576,"Old memory ceiling changed")
     g.need(c["HostConfig"]["PidsLimit"]==p["old_pid_limit"] and boundary_hash(c)==p["old_boundary_sha256"],
            "Stopped baseline boundary changed")
     compose_check(p["old_tag"])
@@ -326,8 +343,10 @@ def staged_candidate(p, expected_id=None):
     containment(c,allow_pending=True);verify_resources(c,p)
     h=c["HostConfig"]
     g.need(h["PidsLimit"]==256,"Wrong candidate PID limit")
+    if p.get("memory_upgrade_from_mib") is not None:
+        g.need(h["Memory"]==1610612736,"Wrong candidate memory ceiling")
     if p["baseline"]=="absent":
-        g.need((h["Memory"],h["NanoCpus"],h["ShmSize"])==(1258291200,1250000000,268435456),
+        g.need((h["Memory"],h["NanoCpus"],h["ShmSize"])==(1610612736,1250000000,268435456),
                "Fresh container resource envelope differs from qualified configuration")
     return c
 
@@ -418,6 +437,8 @@ def verify_failed_create(p,recovery):
     original=copy.deepcopy(c)
     original["AppArmorProfile"]="docker-default"
     original["HostConfig"]["PidsLimit"]=p["old_pid_limit"]
+    if p.get("memory_upgrade_from_mib") is not None:
+        original["HostConfig"]["Memory"]=p["memory_upgrade_from_mib"]*1048576
     if p.get("graphical_shared",False):
         additions={"STARS_BROWSER_RENDER_MODE=graphical","STARS_BROWSER_PROFILE_ROLE=shared"}
         env=original["Config"].get("Env",[])

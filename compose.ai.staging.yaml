@@ -14,7 +14,7 @@ services:
       - no-new-privileges:true
       - seccomp=/opt/stars-cloud-browser/security/seccomp_profile.json
     pids_limit: 256
-    mem_limit: 1200m
+    mem_limit: 1536m
     cpus: 1.25
     shm_size: 256m
     env_file:
