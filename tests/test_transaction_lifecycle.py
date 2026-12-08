@@ -54,7 +54,7 @@ def test_retirement_retains_startup_hold_and_no_successor_approval(monkeypatch,t
     from test_transaction_integrity import setup_finalization
     ap,fp,current,observed,final,put=setup_finalization(monkeypatch,tmp_path)
     assert t.finalize(ap,fp)
-    archive,auth,hold=t.finalization_paths(observed["journal_sha256"])
+    archive,auth,hold=t.finalization_paths(observed["journal_sha256"],g.digest(fp))
     assert not g.pending_path().exists()
     assert not current["c"]["State"]["Running"]
     assert json.loads(auth.read_bytes())["successor_approved"] is False

@@ -114,7 +114,11 @@ def persist_receipt(path, receipt):
     remains the authoritative record; if interrupted afterward both records
     exist. A repeated identical receipt is a read-only success.
     """
-    data = (json.dumps(receipt, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    return persist_bytes(path, (json.dumps(receipt, sort_keys=True, separators=(",", ":")) + "\n").encode())
+
+
+def persist_bytes(path, data):
+    """Durable exclusive publication of independent bytes, not a shared inode."""
     if os.path.lexists(path):
         g.protected(path)
         g.need(path.stat().st_size == len(data) and path.read_bytes() == data,
@@ -227,9 +231,11 @@ def read_history(plan_path, journal_digest):
     return raw, observed, sha(data)
 
 
-def finalization_paths(journal_digest):
+def finalization_paths(journal_digest, review_digest):
+    g.need(g.SHA.fullmatch(journal_digest) and g.SHA.fullmatch(review_digest),
+           "Invalid retirement identity")
     return (g.APPROVALS / ("retired-journal-" + journal_digest + ".json"),
-            g.APPROVALS / ("retirement-authorization-" + journal_digest + ".json"),
+            g.APPROVALS / ("retirement-authorization-" + journal_digest + "-" + review_digest + ".json"),
             g.APPROVALS / "successor-startup.hold.json")
 
 
@@ -251,7 +257,8 @@ def finalize(plan_path, review_path):
         plan = g.read_record(plan_path)
         review = g.read_record(review_path)
         raw, observed, history_digest = read_history(plan_path, review.get("journal_sha256"))
-        archive, authorization, hold = finalization_paths(observed["journal_sha256"])
+        review_digest = g.digest(review_path)
+        archive, authorization, hold = finalization_paths(observed["journal_sha256"], review_digest)
         pending = g.pending_path()
         completed = not os.path.lexists(pending)
         validate_finalization(review, observed, history_digest, completed=completed)
@@ -259,7 +266,7 @@ def finalize(plan_path, review_path):
         # the prior release passed external acceptance or the successor passed.
         auth = {"schema": 1, "kind": "interrupted-retirement-authorization",
                 "history_sha256": history_digest, "observation": observed,
-                "review": review, "review_sha256": g.digest(review_path),
+                "review": review, "review_sha256": review_digest,
                 "successor_approved": False, "external_acceptance": "unverified"}
         hold_record = {"schema": 1, "kind": "successor-acceptance-hold",
                        "journal_sha256": observed["journal_sha256"],
@@ -274,6 +281,8 @@ def finalize(plan_path, review_path):
             g.need(authorization.read_bytes() ==
                    (json.dumps(auth, sort_keys=True, separators=(",", ":")) + "\n").encode(),
                    "Conflicting retirement authorization")
+            # A crash after removal but before directory fsync is recoverable.
+            g.fsync_directory(pending.parent)
             return False
 
         current_raw, record = read_pending()
@@ -282,6 +291,7 @@ def finalize(plan_path, review_path):
         g.need(input("Type exact historical journal SHA-256 to FINALIZE disposition: ").strip()
                == observed["journal_sha256"], "Cancelled")
         g.need(g.read_record(plan_path) == plan and g.read_record(review_path) == review
+               and g.digest(review_path) == review_digest
                and read_history(plan_path, observed["journal_sha256"]) ==
                    (raw, observed, history_digest), "Finalization evidence changed")
         current_raw, record = read_pending()
@@ -294,12 +304,16 @@ def finalize(plan_path, review_path):
         # journal-aware scheduler has been independently installed/qualified.
         persist_receipt(hold, hold_record)
         persist_receipt(authorization, auth)
-        if not os.path.lexists(archive):
-            os.link(pending, archive, follow_symlinks=False)
+        if os.path.lexists(archive):
+            exact_archive(archive, raw)
+        # Use a separate durable copy, so a pending-record writer cannot
+        # mutate archived bytes through a shared inode.
+        persist_bytes(archive, raw)
         exact_archive(archive, raw)
         g.fsync_directory(archive.parent)
         g.need(read_pending()[0] == raw, "Pending journal changed before retirement")
-        g.need(g.read_record(review_path) == review, "Finalization review changed")
+        g.need(g.read_record(review_path) == review and g.digest(review_path) == review_digest,
+               "Finalization review changed")
         validate_finalization(review, observed, history_digest)
         # Only the exact pending directory entry is retired; its original
         # bytes have been preserved and synced under an exclusive name.

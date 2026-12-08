@@ -62,7 +62,7 @@ def test_finalization_preserves_exact_archive_and_is_idempotent(monkeypatch,tmp_
     from test_transaction_integrity import setup_finalization
     ap,fp,current,observed,final,put=setup_finalization(monkeypatch,tmp_path)
     raw=g.pending_path().read_bytes()
-    archive,auth,hold=t.finalization_paths(observed["journal_sha256"])
+    archive,auth,hold=t.finalization_paths(observed["journal_sha256"],g.digest(fp))
     assert t.finalize(ap,fp) is True
     assert not g.pending_path().exists()
     assert archive.read_bytes()==raw
@@ -81,7 +81,7 @@ def test_interrupted_finalization_can_resume(monkeypatch,tmp_path,point):
     from test_transaction_integrity import setup_finalization
     ap,fp,current,observed,final,put=setup_finalization(monkeypatch,tmp_path)
     raw=g.pending_path().read_bytes()
-    archive,auth,hold=t.finalization_paths(observed["journal_sha256"])
+    archive,auth,hold=t.finalization_paths(observed["journal_sha256"],g.digest(fp))
     original_link=t.os.link
     original_unlink=t.Path.unlink
     def link(src,dst,*args,**kwargs):
@@ -110,8 +110,34 @@ def test_interrupted_finalization_can_resume(monkeypatch,tmp_path,point):
 def test_finalization_refuses_conflicting_archive(monkeypatch,tmp_path):
     from test_transaction_integrity import setup_finalization
     ap,fp,current,observed,final,put=setup_finalization(monkeypatch,tmp_path)
-    archive,auth,hold=t.finalization_paths(observed["journal_sha256"])
+    archive,auth,hold=t.finalization_paths(observed["journal_sha256"],g.digest(fp))
     put(archive,"wrong archived bytes")
     with pytest.raises(g.Stop,match="Archived journal differs"):
         t.finalize(ap,fp)
     assert archive.read_text()=="wrong archived bytes" and g.pending_path().exists()
+
+
+def test_interrupted_retirement_can_use_fresh_independent_approval(monkeypatch,tmp_path):
+    import datetime as dt
+    from test_transaction_integrity import setup_finalization
+    ap,fp,current,observed,final,put=setup_finalization(monkeypatch,tmp_path)
+    raw=g.pending_path().read_bytes()
+    archive,first_auth,hold=t.finalization_paths(observed["journal_sha256"],g.digest(fp))
+    original=t.Path.unlink
+    def interrupt(path,*a,**kw):
+        if path==g.pending_path():
+            raise KeyboardInterrupt
+        return original(path,*a,**kw)
+    monkeypatch.setattr(t.Path,"unlink",interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        t.finalize(ap,fp)
+    first=first_auth.read_bytes()
+    assert g.pending_path().read_bytes()==raw and archive.read_bytes()==raw
+    assert archive.stat().st_ino!=g.pending_path().stat().st_ino
+    monkeypatch.setattr(t.Path,"unlink",original)
+    renewed={**final,"expires_at":(dt.datetime.now(dt.timezone.utc)+dt.timedelta(hours=2)).isoformat(),
+             "evidence_ref":"fresh independent review"}
+    second=put(fp.with_name("renewed-finalize.json"),json.dumps(renewed))
+    assert t.finalize(ap,second) is True
+    assert first_auth.read_bytes()==first and archive.read_bytes()==raw and hold.exists()
+    assert not g.pending_path().exists()

@@ -168,3 +168,5 @@ until independently accepted successor closeout and reviewed scheduler
 enablement; finalization does not release it. This release adds no automatic
 hold removal or production activation. Qualification uses synthetic protected
 fixtures, not the live journal.
+
+Archives use independent file bytes, not a hard link to the mutable pending record. Each authorization receipt is named by both journal and authorization digests, allowing a fresh independent review after an interrupted or expired attempt without replacing prior evidence. An identical post-retirement retry verifies its receipt and re-syncs the directory without changing transaction state.
