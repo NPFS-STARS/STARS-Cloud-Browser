@@ -152,3 +152,35 @@ def test_receipt_does_not_claim_website_effect():
     assert result["tab"]==1 and result["receipt"]["outcome"]=="completed"
     assert not result["receipt"]["automatic_replay"]
     assert "not proof" in result["receipt"]["scope"]
+
+
+@pytest.mark.asyncio
+async def test_preview_revision_changes_on_viewport_and_rejects_old_capture():
+    b=BrowserController()
+    class Page:
+        url="about:blank"
+        viewport_size={"width":1280,"height":800}
+        async def set_viewport_size(self,dims):self.viewport_size=dims
+        async def screenshot(self,**kwargs):return b"fixture"
+    b.context=type("Context",(),{"pages":[Page()]})()
+    old=b.preview_revision
+    assert await b.screenshot("jpeg",revision=old)==b"fixture"
+    await b.viewport("compact")
+    assert b.preview_revision!=old
+    with pytest.raises(ValueError,match="refresh"):
+        await b.screenshot("jpeg",revision=old)
+    with pytest.raises(ValueError,match="refresh"):
+        await b.click(x=5,y=5,revision=old)
+
+
+def test_graphical_shutdown_pipe_avoids_wrapper_reserved_fd():
+    import os
+    from browser_control.entrypoint import shutdown_pipe
+    reader,writer=shutdown_pipe()
+    try:
+        assert reader>=10 and not os.get_inheritable(reader)
+        os.write(writer,b"x")
+        assert os.read(reader,1)==b"x"
+    finally:
+        os.close(reader)
+        os.close(writer)

@@ -413,3 +413,16 @@ async def test_retired_transfer_store_cannot_accept_late_work(tmp_path):
     replacement=TransferStore(tmp_path)
     assert (await replacement.begin_upload("new.txt"))["state"]=="pending"
     await replacement.close()
+
+
+@pytest.mark.asyncio
+async def test_download_task_count_is_bounded(tmp_path):
+    from browser_control.transfers import MAX_FILES
+    store=TransferStore(tmp_path)
+    class Download:
+        suggested_filename="fixture.bin"
+        async def save_as(self,path):await asyncio.Event().wait()
+    for _ in range(MAX_FILES+4):store.observe_download(Download())
+    assert len(store.tasks)==MAX_FILES
+    await store.close()
+    assert not store.tasks and not store.records

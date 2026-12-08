@@ -67,6 +67,7 @@ class Command(BaseModel):
     mode: str | None = None
     file_id: str | None = None
     label: str | None = None
+    preview_revision: str | None = None
 
 
 def operation_receipt(result):
@@ -81,13 +82,13 @@ async def _perform(cmd: Command) -> dict:
     if cmd.op == "navigate" and cmd.url:
         return await measured("navigate",controller.navigate(cmd.url))
     if cmd.op == "click":
-        return {"url":await controller.click(cmd.x,cmd.y,cmd.selector)}
+        return {"url":await controller.click(cmd.x,cmd.y,cmd.selector,revision=cmd.preview_revision)}
     if cmd.op == "type" and cmd.text is not None:
         return {"url":await controller.type_text(cmd.text,cmd.selector)}
     if cmd.op == "press" and cmd.key:
         return {"url":await controller.press(cmd.key)}
     if cmd.op == "scroll" and cmd.dy is not None:
-        return {"url":await controller.scroll(cmd.dy, cmd.x, cmd.y)}
+        return {"url":await controller.scroll(cmd.dy, cmd.x, cmd.y,revision=cmd.preview_revision)}
     if cmd.op in ("back", "forward", "reload"):
         return {"url":await controller.history(cmd.op)}
     if cmd.op == "viewport" and cmd.mode:
@@ -518,7 +519,7 @@ async def write_grant(request:Request):
         return {"remaining":controller.mcp_grant_remaining(), "unattended":ai_policy.unattended()}
 
 @app.get("/api/live", dependencies=[Depends(require_ui)])
-async def live_view(request: Request, fps: int = 2, quality: int = 65):
+async def live_view(request: Request, fps: int = 2, quality: int = 65, revision: str | None = None):
     """Actual continuous multipart JPEG stream; only one active viewer."""
     if fps not in (1, 2, 3, 4, 5):
         raise HTTPException(400, "Live FPS must be between 1 and 5")
@@ -542,7 +543,8 @@ async def live_view(request: Request, fps: int = 2, quality: int = 65):
                     async with manual.lock:
                         require_ui(request)
                         manual.check_viewer(request.cookies.get("stars_browser_session", ""))
-                        capture=controller.screenshot("jpeg") if quality==65 else controller.screenshot("jpeg",quality)
+                        capture=(controller.screenshot("jpeg",quality,revision) if revision is not None else
+                                 controller.screenshot("jpeg") if quality==65 else controller.screenshot("jpeg",quality))
                         picture=await measured("preview",capture)
                 except Exception:
                     break
@@ -725,7 +727,7 @@ async def manual_control(request: Request):
         raise HTTPException(400, str(exc)) from exc
 
 @app.get("/api/screenshot",dependencies=[Depends(require_ui)])
-async def screenshot(request: Request, format: str = "jpeg", quality: int = 65):
+async def screenshot(request: Request, format: str = "jpeg", quality: int = 65, revision: str | None = None):
     if format not in ("jpeg", "png"):
         raise HTTPException(400, "Unsupported screenshot format")
     if quality not in (45,65,80) or (format == "png" and quality != 65):
@@ -733,8 +735,12 @@ async def screenshot(request: Request, format: str = "jpeg", quality: int = 65):
     async with manual.lock:
         require_ui(request)
         check_private_viewer(request)
-        capture=controller.screenshot(format) if quality==65 else controller.screenshot(format,quality)
-        picture=await measured("preview",capture)
+        capture=(controller.screenshot(format,quality,revision) if revision is not None else
+                 controller.screenshot(format) if quality==65 else controller.screenshot(format,quality))
+        try:
+            picture=await measured("preview",capture)
+        except ValueError as exc:
+            raise HTTPException(409,str(exc)) from None
     return Response(content=picture,
                     media_type="image/jpeg" if format == "jpeg" else "image/png",
                     headers={"Cache-Control":"private, no-store", "X-Content-Type-Options":"nosniff"})
@@ -761,6 +767,8 @@ async def command(cmd:Command, request: Request):
                 raise HTTPException(409, "Manual control expired; take control again")
             if manual.active() and not manual.owns(session):
                 raise HTTPException(409, "Another viewer holds manual control")
+            if cmd.op in ("click","scroll") and (cmd.x is not None or cmd.y is not None) and cmd.preview_revision is None:
+                raise HTTPException(409,"Fresh browser view required")
             return await perform(cmd)
     except TimeoutError:
         return JSONResponse({"error":"navigation_timeout","detail":"Browser operation timed out","receipt":{"outcome":"indeterminate","automatic_replay":False}},status_code=504)

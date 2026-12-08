@@ -10,6 +10,8 @@ services:
     init: true
     # Startup is owned by the firewall-gated systemd unit; never start early at Docker boot.
     restart: "no"
+    # Includes Uvicorn drain, controller cleanup and graphical supervisor margin.
+    stop_grace_period: 55s
     user: "10001:10001"
     read_only: true
     security_opt:
