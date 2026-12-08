@@ -192,15 +192,22 @@ class BrowserController:
             body = (await p.locator("body").inner_text(timeout=10000))[:16000]
             return f"Title: {title}\nURL: {p.url}\nPage text (untrusted):\n{body}"
 
-    async def screenshot(self, image_format: str = "png") -> bytes:
+    async def inspect_page(self, query=None, previous_digest=None, tables=False):
+        from .inspection import inspect
+        async with self.lock:
+            return await inspect(self._page(),query,previous_digest,tables)
+
+    async def screenshot(self, image_format: str = "png", quality: int = 65) -> bytes:
         # JPEG reduces Tailnet mobile refresh bandwidth/CPU; PNG remains available
         # for precise MCP screenshots and export.
         if image_format not in ("png", "jpeg"):
             raise ValueError("Unsupported screenshot format")
+        if quality not in (45,65,80) or (image_format == "png" and quality != 65):
+            raise ValueError("Unsupported preview quality")
         async with self.lock:
             params = {"type": image_format, "full_page": False, "timeout": 15000}
             if image_format == "jpeg":
-                params["quality"] = 65
+                params["quality"] = quality
             return await self._page().screenshot(**params)
 
     async def history(self, direction: str) -> str:

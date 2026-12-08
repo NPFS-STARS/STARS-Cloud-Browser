@@ -24,6 +24,13 @@ let frameReady = false;
 let frameTarget = null;
 let viewerEpoch = 0;
 let commandBusy = false;
+let snapshotStarted = 0;
+let snapshotMs = null;
+let adaptiveQuality = 65;
+let fastFrames = 0;
+let filesBusy = false;
+let pendingTransfers = false;
+let reconnectFailures = 0;
 
 async function api(path, options = {}) {
   const res = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...options });
@@ -45,7 +52,7 @@ async function execute(op, args = {}) {
   commandBusy = true;
   const epoch = viewerEpoch;
   try {
-    await command(op, args);
+    const result=await command(op, args);
     if (epoch !== viewerEpoch) return;
     if (['tab_new','tab_select','tab_close','back','forward','reload','viewport'].includes(op)) {
       frameReady = false;
@@ -53,6 +60,7 @@ async function execute(op, args = {}) {
       addressDirty = false;
     }
     await refresh();
+    if (result.resource_warning) showStatus(result.resource_warning);
   }
   catch (err) { showStatus(`Error: ${err.message}`); }
   finally { commandBusy = false; }
@@ -65,6 +73,8 @@ function clearViewerContent() {
   if ($('textDialog').open) $('textDialog').close();
   $('files').replaceChildren();
   $('filesCount').textContent = '0';
+  $('transferCapacity').textContent = 'Transfer capacity unavailable';
+  pendingTransfers = false;
   $('url').value = '';
   $('typing').value = '';
   $('uploadFile').value = '';
@@ -82,6 +92,7 @@ async function refresh() {
     const data = await (await api('/api/status', {signal:abort.signal})).json();
     if (epoch !== viewerEpoch || document.hidden) return;
     statusLatencyMs = Math.round(performance.now()-started);
+    reconnectFailures=0;
     document.documentElement.dataset.connection = 'online';
     $('connectionBadge').textContent = 'Connected';
     privacyActive = data.privacy_active === true;
@@ -133,8 +144,19 @@ async function refresh() {
     stopPreview();
     syncLive();
     document.documentElement.dataset.connection = 'offline';
-    $('connectionBadge').textContent = 'Disconnected';
-    showStatus('Error: ' + err.message);
+    reconnectFailures += 1;
+    $('connectionBadge').textContent = 'Reconnecting';
+    try {
+      const signal=AbortSignal.timeout(3000);
+      const response=await fetch('/healthz',{cache:'no-store',credentials:'same-origin',signal});
+      if (epoch === viewerEpoch && !document.hidden) {
+        $('connectionBadge').textContent=response.status===503 ? 'Browser unavailable' :
+          response.ok ? 'Viewer unavailable' : 'Disconnected';
+      }
+    } catch (_) {
+      if (epoch===viewerEpoch) $('connectionBadge').textContent='Disconnected';
+    }
+    showStatus('Connection unavailable; retrying status only. No actions replayed.');
   }
   finally {
     clearTimeout(timeout);
@@ -223,12 +245,17 @@ function previewLabel(message, live = false) {
   $('livePill').textContent = live ? 'LIVE' : 'PREVIEW';
   $('livePill').classList.toggle('is-paused', !live);
 }
+function previewQuality() {
+  const choice=$('previewQuality').value;
+  return choice==='auto' ? adaptiveQuality : Number(choice);
+}
 function requestSnapshot() {
   if (!canPreview() || wantLive || snapshotPending) return;
   snapshotPending = true;
   frameReady = false;
   // Same-origin image; never introduce a blob URL or weaken CSP.
-  $('screen').src = '/api/screenshot?format=jpeg&refresh=' + Date.now();
+  snapshotStarted=performance.now();
+  $('screen').src = '/api/screenshot?format=jpeg&refresh=' + Date.now() + '&quality=' + previewQuality();
   previewTimer = setTimeout(() => {
     if (snapshotPending) {
       stopPreview();
@@ -254,7 +281,7 @@ function syncLive() {
     stopPreview();
     liveConnected = true;
     previewLabel('Connecting live…');
-    $('screen').src = `/api/live?fps=${Number($('liveFps').value)}`;
+    $('screen').src = `/api/live?fps=${Number($('liveFps').value)}&quality=${previewQuality()}`;
     previewTimer = setTimeout(() => {
       if (!liveConnected || !canPreview()) return;
       if ($('screen').naturalWidth > 0) {
@@ -275,6 +302,7 @@ $('liveSwitch').addEventListener('click', () => {
 $('liveFps').addEventListener('change', () => {
   if (wantLive) { stopPreview(); syncLive(); }
 });
+$('previewQuality').addEventListener('change', () => { stopPreview(); syncLive(); });
 $('screen').addEventListener('load', () => {
   if (!canPreview()) { stopPreview(); return; }
   if (!$('screen').naturalWidth) return;
@@ -286,7 +314,12 @@ $('screen').addEventListener('load', () => {
     clearTimeout(previewTimer);
     snapshotPending = false;
     frameReady = true;
-    previewLabel('JPEG snapshot preview');
+    snapshotMs=Math.round(performance.now()-snapshotStarted);
+    if (snapshotMs>1800) { adaptiveQuality=45; fastFrames=0; }
+    else if (snapshotMs<500) {
+      if (++fastFrames>=3) {adaptiveQuality=adaptiveQuality===45?65:80;fastFrames=0;}
+    } else {adaptiveQuality=65;fastFrames=0;}
+    previewLabel('JPEG preview · '+snapshotMs+' ms');
   }
 });
 $('screen').addEventListener('error', () => {
@@ -312,6 +345,13 @@ function fileRow(file) {
   meta.textContent = (size < 1024 ? (size + ' B') : ((size / 1024).toFixed(1) + ' KiB')) + ' · ' + file.state;
   head.append(name, meta);
   li.appendChild(head);
+  if (file.state === 'pending') {
+    const progress=document.createElement('progress');
+    progress.setAttribute('aria-label',file.direction==='download'?'Download in progress; total unknown':'Upload staged so far');
+    // No invented percentage for browser downloads with unknown total.
+    if (file.direction==='upload') {progress.max=16*1024*1024;progress.value=size;}
+    li.appendChild(progress);
+  }
   if (file.state === 'ready' && /^[0-9a-f]{32}$/.test(file.id)) {
     const actions = document.createElement('div');
     actions.className = 'file-actions';
@@ -341,19 +381,26 @@ function fileRow(file) {
   return li;
 }
 async function listFiles() {
+  if (filesBusy || document.hidden || (privacyActive && !manualOwned)) return;
+  filesBusy=true;
   const epoch = viewerEpoch;
   try {
     const files = await (await api('/api/files')).json();
     if (epoch !== viewerEpoch || (privacyActive && !manualOwned)) return;
     $('files').replaceChildren(...files.map(fileRow));
     $('filesCount').textContent = String(files.length);
+    pendingTransfers=files.some(f=>f.state==='pending');
+    const staged=files.reduce((sum,f)=>sum+Math.max(0,Number(f.size)||0),0);
+    $('transferCapacity').textContent=(staged/1048576).toFixed(2)+' / 64 MiB recorded · '+files.length+' / 12 slots'+
+      (pendingTransfers?' · pending download totals may be unknown':'');
     if (!files.length) {
       const li = document.createElement('li');
       li.className = 'empty-files';
       li.textContent = 'No transfers yet. Downloads you make in the remote browser appear here.';
       $('files').appendChild(li);
     }
-  } catch (err) { showStatus(`File error: ${err.message}`); }
+  } catch (err) { if (epoch===viewerEpoch) showStatus(`File error: ${err.message}`); }
+  finally {filesBusy=false;}
 }
 $('refreshFiles').addEventListener('click', listFiles);
 $('stageFile').addEventListener('click', async () => {
@@ -533,6 +580,9 @@ async function refreshDiagnostics() {
       'Tasks ' + usage(d.pids_current,d.pids_max,1,'tasks'),
       (d.memory_warning || d.pids_warning) ? 'Resource warning' : 'Resource use within warning threshold',
       'Viewer status latency ' + (statusLatencyMs ?? 'unknown') + ' ms',
+      'Preview load ' + (snapshotMs ?? 'unknown') + ' ms',
+      'Last navigation ' + (d.operation_metrics?.navigate?.last_ms ?? 'unknown') + ' ms',
+      'Recoveries ' + (d.operation_metrics?.recovery?.count ?? 'unknown'),
       'Last authenticated MCP activity: ' + mcp, 'Tunnel connection itself not measured'
     ].join(' · ');
   } catch (_) { $('diagnosticsText').textContent = 'Diagnostics unavailable'; }
@@ -581,7 +631,8 @@ $('jumpFiles').addEventListener('click', () => { openPanel('filesPanel'); listFi
 $('jumpGrant').addEventListener('click', () => openPanel('accessPanel'));
 $('filesPanel').addEventListener('toggle', () => { if ($('filesPanel').open) listFiles(); });
 // Keep expanded transfers fresh without hammering the server when the phone is hidden.
-setInterval(() => { if (!document.hidden && $('filesPanel').open) listFiles(); }, 15000);
+setInterval(() => { if (!document.hidden && $('filesPanel').open && pendingTransfers) listFiles(); }, 3000);
+setInterval(() => { if (!document.hidden && $('filesPanel').open && !pendingTransfers) listFiles(); }, 15000);
 // Only refresh when the phone is looking at the browser. No permanent rapid screenshot stream.
 document.addEventListener('visibilitychange', () => {
   viewerEpoch += 1;

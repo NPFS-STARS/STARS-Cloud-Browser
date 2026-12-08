@@ -55,3 +55,15 @@ async def test_recovery_pause_requires_lock_and_retains_secure_latch(tmp_path,mo
     assert secure.active() and intervention.active()
     assert m.owner is None and not m.active()
     with pytest.raises(PermissionError): await m.change("owner","secure_release",scrub=None)
+
+
+def test_metrics_bounded_and_copy(monkeypatch):
+    m=maintenance.OperationMetrics()
+    monkeypatch.setattr(maintenance.time,"monotonic",lambda:10)
+    m.record("navigate",9,True)
+    m.record("navigate",8,False)
+    row=m.summary()["navigate"]
+    assert row["count"]==2 and row["failures"]==1 and row["last_ms"]==2000
+    row["count"]=0
+    assert m.summary()["navigate"]["count"]==2
+    with pytest.raises(ValueError):m.record("arbitrary",0,True)
