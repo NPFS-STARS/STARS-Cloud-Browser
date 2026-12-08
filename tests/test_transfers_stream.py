@@ -181,7 +181,7 @@ async def test_service_upload_download_auth_and_file_scope(service_module):
 
 
 @pytest.mark.asyncio
-async def test_stream_emits_repeated_jpeg_frames_and_releases_gate(service_module):
+async def test_stream_emits_changed_jpeg_frames_suppresses_duplicates_and_releases_gate(service_module):
     calls = 0
     class Request:
         from browser_control.security import issue_session
@@ -190,11 +190,11 @@ async def test_stream_emits_repeated_jpeg_frames_and_releases_gate(service_modul
         async def is_disconnected(self):
             nonlocal calls
             calls += 1
-            return calls > 2
+            return calls > 3
     class Browser:
         async def screenshot(self, fmt):
             assert fmt == 'jpeg'
-            return b'\xff\xd8frame\xff\xd9'
+            return b'\xff\xd8frame' + (b'2' if calls == 3 else b'1') + b'\xff\xd9'
 
     original = service_module.controller.screenshot
     service_module.controller.screenshot = Browser().screenshot
@@ -202,6 +202,8 @@ async def test_stream_emits_repeated_jpeg_frames_and_releases_gate(service_modul
         response = await service_module.live_view(Request(), fps=3)
         frames = [frame async for frame in response.body_iterator]
         assert len(frames) == 2
+        assert b'frame1' in frames[0] and b'frame2' in frames[1]
+        assert calls == 4
         assert all(b'Content-Type: image/jpeg' in chunk and b'--starsframe' in chunk for chunk in frames)
         assert not service_module.stream_gate.locked()
     finally:
