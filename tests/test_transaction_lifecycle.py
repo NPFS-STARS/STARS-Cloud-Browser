@@ -18,7 +18,6 @@ def test_receipt_cannot_approve_successor(monkeypatch,tmp_path):
         o.preflight(json.loads(ap.read_text()))
 
 
-@pytest.mark.skipif(os.geteuid()!=0,reason="root-owned scheduler fixture")
 def test_scheduled_start_inhibited_by_pending_and_lock(monkeypatch,tmp_path):
     import fcntl
     root=tmp_path/"root";root.mkdir(mode=0o700)
@@ -26,6 +25,9 @@ def test_scheduled_start_inhibited_by_pending_and_lock(monkeypatch,tmp_path):
     a=security/"release-approvals";a.mkdir(mode=0o700)
     guard=security/"startup_guard.py";guard.write_text("# synthetic")
     calls=[]
+    # Keep actual filesystem modes and lock behavior; only model root ownership
+    # on disposable non-root CI runners.
+    monkeypatch.setattr(s,"root_owned",lambda info:info.st_uid==os.geteuid())
     monkeypatch.setattr(s.subprocess,"run",lambda *args,**kw:calls.append(args))
     p=a/"cutover.pending.json";p.write_text("{}")
     assert s.guarded_tick(root) is False and not calls
@@ -37,3 +39,12 @@ def test_scheduled_start_inhibited_by_pending_and_lock(monkeypatch,tmp_path):
     finally:
         os.close(fd)
     assert s.guarded_tick(root) is True and len(calls)==1
+
+
+def test_scheduler_refuses_unprotected_approval_directory(monkeypatch,tmp_path):
+    root=tmp_path/"root";root.mkdir(mode=0o700)
+    security=root/"security";security.mkdir(mode=0o700)
+    a=security/"release-approvals";a.mkdir(mode=0o755)
+    monkeypatch.setattr(s,"root_owned",lambda info:info.st_uid==os.geteuid())
+    with pytest.raises(RuntimeError,match="Unprotected startup directory"):
+        s.guarded_tick(root)

@@ -119,6 +119,9 @@ def persist_receipt(path, receipt):
         g.protected(path)
         g.need(path.stat().st_size == len(data) and path.read_bytes() == data,
                "Conflicting historical receipt")
+        # A previous process may have stopped after linking but before its
+        # directory fsync. Re-establish durable publication on identical retry.
+        g.fsync_directory(path.parent)
         return False
     fd, name = tempfile.mkstemp(prefix=".interrupted-receipt-", dir=path.parent)
     temp = Path(name)
