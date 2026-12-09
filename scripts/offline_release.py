@@ -222,6 +222,36 @@ def candidate(p):
            "Candidate image identity or metadata mismatch")
     g.need((cfg.get("Labels") or {}).get("org.opencontainers.image.revision")==p["revision"],"Candidate revision mismatch")
 
+def preserve_legacy_passkey_declaration(compose):
+    """Adopt only the canonical bare volume or preserve the exact prior adoption."""
+    lines = compose.splitlines(keepends=True)
+    sections = [i for i, line in enumerate(lines)
+                if re.fullmatch(r"volumes:[ \t]*\n", line)]
+    g.need(len(sections) == 1, "Legacy passkey volumes section not unique")
+    start = sections[0] + 1
+    end = next((i for i in range(start, len(lines))
+                if lines[i].strip() and not lines[i][0].isspace()
+                and not lines[i].startswith("#")), len(lines))
+    declarations = [i for i in range(start, end)
+                    if re.match(r"""^  (?:browser-passkeys|"browser-passkeys"|'browser-passkeys')[ \t]*:""", lines[i])]
+    g.need(len(declarations) == 1, "Legacy passkey declaration not unique")
+    i = declarations[0]
+    g.need(re.fullmatch(r"  browser-passkeys:[ \t]*\n", lines[i]) is not None,
+           "Unsupported legacy passkey declaration")
+    stop = next((k for k in range(i + 1, end)
+                 if lines[k].strip() and not lines[k].startswith("   ")),
+                end)
+    body_end = stop
+    while body_end > i + 1 and not lines[body_end - 1].strip():
+        body_end -= 1
+    body = lines[i + 1:body_end]
+    canonical = ["    external: true\n", "    name: " + PASSKEY_VOLUME + "\n"]
+    if body == canonical:
+        return compose
+    g.need(not body, "Conflicting legacy passkey declaration")
+    return "".join(lines[:i + 1] + canonical + lines[i + 1:])
+
+
 def target_texts(p):
     compose=(g.ROOT/"compose.yaml").read_text()
     guard=(g.ROOT/"security/startup_guard.py").read_text()
@@ -246,9 +276,7 @@ def target_texts(p):
                                       r"\g<1>55s",compose)
             g.need(count==1,"Stop grace migration not unique")
         if p.get("legacy_passkey_volume_sha256"):
-            compose,count=re.subn(r"(?m)^  browser-passkeys:[ \t]*$",
-                 "  browser-passkeys:\n    external: true\n    name: "+PASSKEY_VOLUME,compose)
-            g.need(count==1,"Legacy passkey declaration not unique")
+            compose = preserve_legacy_passkey_declaration(compose)
         if p.get("graphical_shared",False):
             g.need(not re.search(r"(?m)^\s+STARS_BROWSER_(RENDER_MODE|PROFILE_ROLE):",compose),
                    "Existing render/profile configuration requires separate review")
