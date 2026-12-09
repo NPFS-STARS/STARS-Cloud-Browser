@@ -245,3 +245,53 @@ def test_running_closeout_rejects_foreign_running_volume_consumer(monkeypatch,tm
         t.finalize_running(ap,rp)
     assert g.pending_path().read_bytes()==raw and hold.exists()
     assert not list(g.APPROVALS.glob("accepted-journal-*.json"))
+
+
+def setup_pre_reboot(monkeypatch,tmp_path):
+    ap,rp,review,obs,current,hold,wrapper,put,calls=setup_running_closeout(monkeypatch,tmp_path)
+    current["c"]["State"]["StartedAt"]=(dt.datetime.now(dt.timezone.utc)-dt.timedelta(minutes=2)).isoformat()
+    with pytest.raises(g.Stop,match="24-hour"):
+        t.observe_running(ap)
+    obs=t.observe_running(ap,pre_reboot=True)
+    review.update(direction="prepare-reboot-qualification",
+                  qualification_order="reboot-then-stability",stability_24h="pending",
+                  observation_sha256=o.fingerprint(obs))
+    review["gates"]["stability_24h"]={"status":"pending","evidence_ref":"synthetic post-reboot plan"}
+    put(rp,json.dumps(review))
+    return ap,rp,review,obs,current,hold,wrapper,put,calls
+
+
+def test_pre_reboot_closeout_never_claims_stability_or_reboot_pass(monkeypatch,tmp_path):
+    ap,rp,review,obs,current,hold,wrapper,put,calls=setup_pre_reboot(monkeypatch,tmp_path)
+    raw=g.pending_path().read_bytes()
+    assert t.finalize_running(ap,rp,pre_reboot=True)
+    auth=g.APPROVALS/("running-closeout-"+obs["journal_sha256"]+"-"+g.digest(rp)+".json")
+    receipt=json.loads(auth.read_bytes())
+    assert receipt["stability_24h"]==receipt["reboot_acceptance"]=="pending"
+    assert receipt["stable_production"] is False
+    assert receipt["qualification_order"]=="reboot-then-stability"
+    assert (g.APPROVALS/("accepted-journal-"+obs["journal_sha256"]+".json")).read_bytes()==raw
+    assert not g.pending_path().exists() and not hold.exists()
+    assert current["c"]["State"]["Running"] and current["c"]["HostConfig"]["RestartPolicy"]["Name"]=="no"
+    assert t.finalize_running(ap,rp,pre_reboot=True) is False
+
+
+@pytest.mark.parametrize("drift",["wrong_direction","passkey_pending","mcp_pending","fake_stability",
+                                    "fake_reboot","fake_production","wrong_order","expired","scheduler_enabled"])
+def test_pre_reboot_refuses_missing_security_evidence_or_false_claims(monkeypatch,tmp_path,drift):
+    ap,rp,review,obs,current,hold,wrapper,put,calls=setup_pre_reboot(monkeypatch,tmp_path)
+    if drift=="wrong_direction":review["direction"]="finalize-running-candidate"
+    if drift=="passkey_pending":review["gates"]["physical_passkey"]["status"]="pending"
+    if drift=="mcp_pending":review["gates"]["live_mcp"]["status"]="pending"
+    if drift=="fake_stability":review["gates"]["stability_24h"]["status"]="passed"
+    if drift=="fake_reboot":review["reboot_acceptance"]="passed"
+    if drift=="fake_production":review["stable_production"]=True
+    if drift=="wrong_order":review["qualification_order"]="stability-then-reboot"
+    if drift=="expired":review["expires_at"]=(dt.datetime.now(dt.timezone.utc)-dt.timedelta(seconds=1)).isoformat()
+    if drift=="scheduler_enabled":review["scheduler_state"]="enabled"
+    put(rp,json.dumps(review))
+    before=g.pending_path().read_bytes(),hold.read_bytes()
+    with pytest.raises(g.Stop):
+        t.finalize_running(ap,rp,pre_reboot=True)
+    assert (g.pending_path().read_bytes(),hold.read_bytes())==before
+    assert not list(g.APPROVALS.glob("accepted-journal-*.json"))
