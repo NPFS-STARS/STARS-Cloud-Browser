@@ -324,9 +324,210 @@ def finalize(plan_path, review_path):
         return True
 
 
+# Successful running-candidate closeout is deliberately independent of the
+# interrupted/stopped disposition. It cannot grant stable production status.
+RUNNING_GATES = ("phone", "physical_passkey", "tls", "live_mcp",
+                 "recovery_review", "stability_24h", "scheduler_review")
+
+
+def running_observation(plan, raw, record, hold_raw):
+    o.validate(plan)
+    g.need(plan.get("approved") is True and plan.get("activation_approved") is True
+           and all(plan.get("gates", {}).get(k) == "passed" for k in g.REQUIRED),
+           "Missing historical activation approval")
+    g.need(record.get("schema") == 1 and record.get("offline") is True
+           and record.get("baseline") == plan["baseline"] and record.get("phase") == PHASE
+           and record.get("plan_identity") == o.core_hash(plan)
+           and all(record.get(k) == plan[k] for k in
+                   ("old_image", "new_image", "checkpoint_id", "checkpoint_sha256"))
+           and record.get("staged_boundary_sha256") == plan.get("target_boundary_sha256")
+           and record.get("backup_verification", "required") == plan.get("backup_verification", "required")
+           and record.get("backup_risk_accepted", False) == plan.get("backup_risk_accepted", False),
+           "Running transaction does not match approved activation")
+    hold = json.loads(hold_raw, object_pairs_hook=g.unique_keys)
+    g.need(hold.get("schema") == 1 and hold.get("kind") == "successor-acceptance-hold"
+           and hold.get("successor_approved") is False, "Unexpected startup hold")
+    o.checkpoint(plan)
+    c = o.staged_candidate(plan, record["candidate_id"])
+    state = c["State"]
+    g.need(state.get("Running") is True and state.get("Status") == "running"
+           and state.get("Health", {}).get("Status") == "healthy"
+           and state.get("OOMKilled") is False and not state.get("Paused")
+           and not state.get("Restarting") and c.get("RestartCount") == 0
+           and c["HostConfig"]["RestartPolicy"]["Name"] == "no",
+           "Candidate is not a healthy uninterrupted running instance")
+    started = dt.datetime.fromisoformat(state["StartedAt"].replace("Z", "+00:00"))
+    now = dt.datetime.now(dt.timezone.utc)
+    g.need(started.tzinfo is not None and now-started >= dt.timedelta(hours=24),
+           "24-hour running observation not yet complete")
+    g.need(o.boundary_hash(c) == record["staged_boundary_sha256"],
+           "Running candidate boundary changed")
+    if plan["baseline"] == "stopped":
+        g.need(g.image(plan["old_tag"])["Id"] == plan["old_image"], "Rollback image mismatch")
+    o.containment(c)
+    g.need(c.get("AppArmorProfile") == "docker-default" and
+           g.run("docker", "exec", c["Id"], "cat", "/proc/self/attr/current").strip()
+           == "docker-default (enforce)", "Runtime AppArmor enforcement not verified")
+    g.need(g.healthy(), "Local application readiness failed")
+    # staged_candidate already verifies all persistent-volume attachments
+    # against the project inventory. For running closeout the expected
+    # candidate must additionally be the sole *running* consumer.
+    for mount in c["Mounts"]:
+        if mount["Type"] == "volume":
+            consumers = set(g.run("docker", "ps", "--no-trunc", "--filter",
+                                  "volume="+mount["Name"], "--format", "{{.ID}}").splitlines())
+            g.need(consumers == {c["Id"]}, "Running volume consumer mismatch")
+    o.compose_check(plan["new_tag"])
+    g.run("python3", "security/firewall.py", "--check")
+    wrapper = g.ROOT / "security/scheduled_startup.py"
+    g.protected(wrapper, private=False)
+    return {"schema": 1, "journal_sha256": sha(raw), "hold_sha256": sha(hold_raw),
+            "plan_identity": o.core_hash(plan), "candidate_id": c["Id"],
+            "candidate_image": c["Image"], "started_at": state["StartedAt"],
+            "restart_count": c["RestartCount"], "boundary_sha256": o.boundary_hash(c),
+            "checkpoint_sha256": plan["checkpoint_sha256"],
+            "configuration_sha256": {n: g.digest(g.ROOT / n) for n in o.CONFIGS},
+            "scheduler_wrapper_sha256": g.digest(wrapper),
+            "backup_verification": plan.get("backup_verification", "required"),
+            "stable_production": False, "reboot_acceptance": "pending"}
+
+
+def validate_running_review(review, observed, plan_digest, *, completed=False):
+    g.need(review.get("schema") == 1 and review.get("approved") is True
+           and review.get("direction") == "finalize-running-candidate"
+           and review.get("journal_sha256") == observed["journal_sha256"]
+           and review.get("hold_sha256") == observed["hold_sha256"]
+           and review.get("activation_plan_sha256") == plan_digest
+           and review.get("observation_sha256") == o.fingerprint(observed),
+           "Specific running closeout approval required")
+    g.need(review.get("external_acceptance") == "passed"
+           and review.get("scheduler_state") == "disabled"
+           and review.get("ingress_state") == "private-tailnet-verified"
+           and review.get("stable_production") is False
+           and review.get("reboot_acceptance") == "pending"
+           and review.get("backup_verification") == observed["backup_verification"],
+           "Missing independent acceptance or invalid production claim")
+    gates = review.get("gates")
+    g.need(isinstance(gates, dict) and set(gates) == set(RUNNING_GATES),
+           "Incomplete running closeout gate inventory")
+    for name in RUNNING_GATES:
+        gate = gates[name]
+        g.need(isinstance(gate, dict) and gate.get("status") == "passed"
+               and isinstance(gate.get("evidence_ref"), str)
+               and 1 <= len(gate["evidence_ref"].strip()) <= 512,
+               "Independent gate evidence missing: " + name)
+    g.need(isinstance(review.get("reviewer"), str) and 1 <= len(review["reviewer"].strip()) <= 512,
+           "Missing independent reviewer")
+    expires = dt.datetime.fromisoformat(review["expires_at"])
+    now = dt.datetime.now(dt.timezone.utc)
+    g.need(expires.tzinfo is not None and
+           (completed or now < expires <= now + dt.timedelta(hours=24)),
+           "Running closeout approval expired or too broad")
+
+
+def read_hold(path):
+    g.protected(path)
+    g.need(0 < path.stat().st_size <= 16384, "Invalid startup hold size")
+    return path.read_bytes()
+
+
+def observe_running(plan_path):
+    with o.lock():
+        plan = g.read_record(plan_path)
+        raw, record = read_pending()
+        hold_raw = read_hold(g.APPROVALS / "successor-startup.hold.json")
+        return running_observation(plan, raw, record, hold_raw)
+
+
+def finalize_running(plan_path, review_path):
+    """Retire only a fully reviewed running candidate's pending journal/hold.
+
+    The scheduler must be independently reviewed and remain disabled; this
+    function never enables it, restarts a service, or promotes stable status.
+    The hold is removed last, after durable exact archives and authorization.
+    A partial retirement resumes only with the same bound evidence.
+    """
+    with o.lock():
+        plan = g.read_record(plan_path)
+        review = g.read_record(review_path)
+        plan_digest, review_digest = g.digest(plan_path), g.digest(review_path)
+        jd, hd = review.get("journal_sha256"), review.get("hold_sha256")
+        g.need(isinstance(jd, str) and g.SHA.fullmatch(jd)
+               and isinstance(hd, str) and g.SHA.fullmatch(hd), "Invalid closeout identities")
+        pending = g.pending_path()
+        hold = g.APPROVALS / "successor-startup.hold.json"
+        archive = g.APPROVALS / ("accepted-journal-" + jd + ".json")
+        hold_archive = g.APPROVALS / ("accepted-hold-" + hd + ".json")
+        auth_path = g.APPROVALS / ("running-closeout-" + jd + "-" + review_digest + ".json")
+
+        def read_bound():
+            if os.path.lexists(pending):
+                raw, record = read_pending()
+                g.need(os.path.lexists(hold), "Pending journal without startup hold")
+            else:
+                g.protected(auth_path)
+                raw = read_hold(archive)
+                record = json.loads(raw, object_pairs_hook=g.unique_keys)
+            hr = read_hold(hold if os.path.lexists(hold) else hold_archive)
+            g.need(sha(raw) == jd and sha(hr) == hd, "Closeout journal or hold changed")
+            return raw, record, hr
+
+        raw, record, hold_raw = read_bound()
+        observed = running_observation(plan, raw, record, hold_raw)
+        completed = not os.path.lexists(pending) and not os.path.lexists(hold)
+        validate_running_review(review, observed, plan_digest, completed=completed)
+        auth = {"schema": 1, "kind": "running-candidate-closeout",
+                "observation": observed, "review": review, "review_sha256": review_digest,
+                "activation_plan_sha256": plan_digest,
+                "stable_production": False, "reboot_acceptance": "pending"}
+        auth_bytes = (json.dumps(auth, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        if not os.path.lexists(pending):
+            exact_archive(archive, raw)
+            exact_archive(hold_archive, hold_raw)
+            exact_archive(auth_path, auth_bytes)
+            if completed:
+                g.fsync_directory(pending.parent)
+                return False
+
+        def recheck():
+            g.need(g.digest(plan_path) == plan_digest and g.digest(review_path) == review_digest
+                   and g.read_record(plan_path) == plan and g.read_record(review_path) == review,
+                   "Closeout approval changed")
+            current_raw, current_record, current_hold = read_bound()
+            g.need((current_raw, current_record, current_hold) == (raw, record, hold_raw)
+                   and running_observation(plan, current_raw, current_record, current_hold) == observed,
+                   "Running closeout state changed")
+            validate_running_review(review, observed, plan_digest)
+
+        g.need(input("Type exact running journal SHA-256 to FINALIZE candidate: ").strip()
+               == jd, "Cancelled")
+        recheck()
+        persist_bytes(archive, raw)
+        persist_bytes(hold_archive, hold_raw)
+        persist_bytes(auth_path, auth_bytes)
+        recheck()
+        exact_archive(archive, raw)
+        exact_archive(hold_archive, hold_raw)
+        exact_archive(auth_path, auth_bytes)
+        if os.path.lexists(pending):
+            g.need(read_pending()[0] == raw, "Pending journal changed")
+            pending.unlink()
+            g.fsync_directory(pending.parent)
+        # Keep the hold until the archived receipt and pending retirement are
+        # durable. Revalidate even on a resumed partially committed closeout.
+        recheck()
+        g.need(not os.path.lexists(pending) and read_hold(hold) == hold_raw,
+               "Unexpected maintenance state")
+        hold.unlink()
+        g.fsync_directory(hold.parent)
+        g.need(not os.path.lexists(pending) and not os.path.lexists(hold),
+               "Running closeout retirement not verified")
+        return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("observe", "record", "finalize"))
+    parser.add_argument("mode", choices=("observe", "record", "finalize", "observe-running", "finalize-running"))
     parser.add_argument("--plan", type=Path, required=True)
     parser.add_argument("--review", type=Path)
     args = parser.parse_args()
@@ -334,6 +535,13 @@ def main():
         g.need(os.geteuid() == 0, "Run through authorized root administration")
         if args.mode == "observe":
             print(json.dumps(observe(args.plan), sort_keys=True))
+        elif args.mode == "observe-running":
+            print(json.dumps(observe_running(args.plan), sort_keys=True))
+        elif args.mode == "finalize-running":
+            g.need(args.review is not None, "Specific running closeout approval required")
+            created = finalize_running(args.plan, args.review)
+            print("Running candidate closeout recorded." if created else "Running candidate already closed out.")
+            print("Scheduler remains disabled; separate restart/reboot acceptance required. Not stable production.")
         elif args.mode == "finalize":
             g.need(args.review is not None, "Specific finalization review required")
             created = finalize(args.plan, args.review)
