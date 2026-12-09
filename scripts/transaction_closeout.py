@@ -369,7 +369,14 @@ def running_observation(plan, raw, record, hold_raw):
            g.run("docker", "exec", c["Id"], "cat", "/proc/self/attr/current").strip()
            == "docker-default (enforce)", "Runtime AppArmor enforcement not verified")
     g.need(g.healthy(), "Local application readiness failed")
-    g.exclusive_profile(c)
+    # staged_candidate already verifies all persistent-volume attachments
+    # against the project inventory. For running closeout the expected
+    # candidate must additionally be the sole *running* consumer.
+    for mount in c["Mounts"]:
+        if mount["Type"] == "volume":
+            consumers = set(g.run("docker", "ps", "--no-trunc", "--filter",
+                                  "volume="+mount["Name"], "--format", "{{.ID}}").splitlines())
+            g.need(consumers == {c["Id"]}, "Running volume consumer mismatch")
     o.compose_check(plan["new_tag"])
     g.run("python3", "security/firewall.py", "--check")
     wrapper = g.ROOT / "security/scheduled_startup.py"
