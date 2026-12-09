@@ -112,3 +112,121 @@ def test_finalization_refuses_drift(monkeypatch,tmp_path,drift):
     with pytest.raises(g.Stop):
         t.finalize(ap,fp)
     assert g.pending_path().exists()
+
+
+def setup_running_closeout(monkeypatch,tmp_path):
+    from test_offline_release import fixture, approval
+    p,plan,current,calls,fault,extras,put=fixture(monkeypatch,tmp_path,"stopped")
+    o.stage(plan)
+    ap=approval(p,plan,put)
+    o.activate(ap)
+    c=current["c"]
+    c["State"].update(StartedAt=(dt.datetime.now(dt.timezone.utc)-dt.timedelta(hours=25)).isoformat(),
+                      OOMKilled=False)
+    c["RestartCount"]=0
+    hold=put(g.APPROVALS/"successor-startup.hold.json",json.dumps({
+        "schema":1,"kind":"successor-acceptance-hold","successor_approved":False,
+        "journal_sha256":"f"*64,"history_sha256":"e"*64}))
+    wrapper=put(g.ROOT/"security/scheduled_startup.py","# synthetic reviewed wrapper")
+    original=g.run
+    def runner(*args,**kw):
+        if args[:2]==("docker","exec"):
+            assert args==("docker","exec",c["Id"],"cat","/proc/self/attr/current")
+            return "docker-default (enforce)"
+        return original(*args,**kw)
+    monkeypatch.setattr(g,"run",runner)
+    obs=t.observe_running(ap)
+    review={"schema":1,"approved":True,"direction":"finalize-running-candidate",
+            "journal_sha256":obs["journal_sha256"],"hold_sha256":obs["hold_sha256"],
+            "activation_plan_sha256":g.digest(ap),"observation_sha256":o.fingerprint(obs),
+            "external_acceptance":"passed","scheduler_state":"disabled",
+            "ingress_state":"private-tailnet-verified","stable_production":False,
+            "reboot_acceptance":"pending","backup_verification":obs["backup_verification"],
+            "reviewer":"synthetic independent reviewer",
+            "expires_at":(dt.datetime.now(dt.timezone.utc)+dt.timedelta(hours=1)).isoformat(),
+            "gates":{name:{"status":"passed","evidence_ref":"synthetic fixture"}
+                     for name in t.RUNNING_GATES}}
+    rp=put(g.APPROVALS/"running-review.json",json.dumps(review))
+    monkeypatch.setattr("builtins.input",lambda _:obs["journal_sha256"])
+    return ap,rp,review,obs,current,hold,wrapper,put,calls
+
+
+def test_running_closeout_preserves_history_and_never_restarts(monkeypatch,tmp_path):
+    ap,rp,review,obs,current,hold,wrapper,put,calls=setup_running_closeout(monkeypatch,tmp_path)
+    j=g.pending_path();raw=j.read_bytes();hr=hold.read_bytes()
+    initial=list(calls)
+    assert t.finalize_running(ap,rp) is True
+    archive=g.APPROVALS/("accepted-journal-"+obs["journal_sha256"]+".json")
+    held=g.APPROVALS/("accepted-hold-"+obs["hold_sha256"]+".json")
+    auth=g.APPROVALS/("running-closeout-"+obs["journal_sha256"]+"-"+g.digest(rp)+".json")
+    assert archive.read_bytes()==raw and held.read_bytes()==hr
+    assert not j.exists() and not hold.exists()
+    assert json.loads(auth.read_bytes())["stable_production"] is False
+    assert json.loads(auth.read_bytes())["reboot_acceptance"]=="pending"
+    assert current["c"]["State"]["Running"]
+    assert current["c"]["HostConfig"]["RestartPolicy"]["Name"]=="no"
+    assert not any(x[:2] in (("docker","start"),("docker","stop")) for x in calls[len(initial):])
+    assert t.finalize_running(ap,rp) is False
+
+
+@pytest.mark.parametrize("drift",["uptime","container","boundary","config","checkpoint","hold","journal",
+                                    "scheduler_wrapper","unhealthy","oom","restart","expired",
+                                    "missing_gate","unverified_phone","claimed_stable","scheduler_enabled",
+                                    "approval","cancellation"])
+def test_running_closeout_rejects_incomplete_or_changed_evidence(monkeypatch,tmp_path,drift):
+    ap,rp,review,obs,current,hold,wrapper,put,calls=setup_running_closeout(monkeypatch,tmp_path)
+    c=current["c"]
+    if drift=="uptime":c["State"]["StartedAt"]=dt.datetime.now(dt.timezone.utc).isoformat()
+    if drift=="container":c["Id"]="3"*64
+    if drift=="boundary":c["Config"]["Env"].append("changed=1")
+    if drift=="config":put(g.ROOT/".env","changed")
+    if drift=="checkpoint":put(g.ROOT/"backups/fixture/release-checkpoint.json","changed")
+    if drift=="hold":put(hold,hold.read_text()+" ")
+    if drift=="journal":put(g.pending_path(),g.pending_path().read_text()+" ")
+    if drift=="scheduler_wrapper":put(wrapper,"changed")
+    if drift=="unhealthy":c["State"]["Health"]["Status"]="unhealthy"
+    if drift=="oom":c["State"]["OOMKilled"]=True
+    if drift=="restart":c["RestartCount"]=1
+    if drift=="expired":review["expires_at"]=(dt.datetime.now(dt.timezone.utc)-dt.timedelta(seconds=1)).isoformat()
+    if drift=="missing_gate":del review["gates"]["live_mcp"]
+    if drift=="unverified_phone":review["gates"]["physical_passkey"]["status"]="unverified"
+    if drift=="claimed_stable":review["stable_production"]=True
+    if drift=="scheduler_enabled":review["scheduler_state"]="enabled"
+    if drift=="approval":review["approved"]=False
+    if drift=="cancellation":monkeypatch.setattr("builtins.input",lambda _:"cancel")
+    put(rp,json.dumps(review))
+    before=g.pending_path().read_bytes(),hold.read_bytes()
+    with pytest.raises(g.Stop):
+        t.finalize_running(ap,rp)
+    assert (g.pending_path().read_bytes(),hold.read_bytes())==before
+    assert not list(g.APPROVALS.glob("accepted-journal-*.json"))
+
+
+def test_running_closeout_interrupted_after_pending_retirement(monkeypatch,tmp_path):
+    ap,rp,review,obs,current,hold,wrapper,put,calls=setup_running_closeout(monkeypatch,tmp_path)
+    j=g.pending_path();raw=j.read_bytes();hr=hold.read_bytes()
+    original=g.fsync_directory
+    fault={"armed":True}
+    def sync(path):
+        original(path)
+        if fault["armed"] and not j.exists() and hold.exists():
+            fault["armed"]=False
+            raise OSError("synthetic interruption")
+    monkeypatch.setattr(g,"fsync_directory",sync)
+    with pytest.raises(OSError,match="synthetic interruption"):
+        t.finalize_running(ap,rp)
+    assert not j.exists() and hold.read_bytes()==hr
+    archive=g.APPROVALS/("accepted-journal-"+obs["journal_sha256"]+".json")
+    assert archive.read_bytes()==raw
+    assert t.finalize_running(ap,rp) is True
+    assert not hold.exists() and not j.exists()
+
+
+def test_running_closeout_refuses_conflicting_archive(monkeypatch,tmp_path):
+    ap,rp,review,obs,current,hold,wrapper,put,calls=setup_running_closeout(monkeypatch,tmp_path)
+    raw=g.pending_path().read_bytes()
+    archive=put(g.APPROVALS/("accepted-journal-"+obs["journal_sha256"]+".json"),"conflict")
+    with pytest.raises(g.Stop,match="Conflicting historical receipt"):
+        t.finalize_running(ap,rp)
+    assert g.pending_path().read_bytes()==raw and hold.exists()
+    assert archive.read_text()=="conflict"
