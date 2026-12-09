@@ -543,34 +543,134 @@ def activation_preflight(p):
     g.run("python3","security/firewall.py","--check")
     return record,c
 
+def start_verified(p, record, c, require_runtime_apparmor=False):
+    """Common activation checks. Caller holds lock and has verified approval."""
+    try:
+        record=g.advance_journal(record,"offline-startup-intent")
+        g.run("docker","start",c["Id"],timeout=90)
+        for _ in range(45):
+            try:
+                if g.healthy() and g.container()["State"]["Health"]["Status"]=="healthy":break
+            except (OSError,ValueError,g.Stop):pass
+            time.sleep(2)
+        else:raise g.Stop("Candidate health timeout")
+        n=staged_candidate(p,c["Id"])
+        containment(n)
+        g.need(n["State"]["Running"] and boundary_hash(n)==p["target_boundary_sha256"],"Running boundary mismatch")
+        if require_runtime_apparmor or pending_default_apparmor(c):
+            g.need(n.get("AppArmorProfile")=="docker-default","Default AppArmor not enforced after start")
+            label=g.run("docker","exec",n["Id"],"cat","/proc/self/attr/current").strip()
+            g.need(label=="docker-default (enforce)","Runtime AppArmor enforcement not verified")
+        g.run("python3","security/firewall.py","--check")
+        g.advance_journal(record,"local-checks-passed-external-acceptance-pending")
+        print("LOCAL ACCEPTANCE ONLY; complete independent phone/MCP/TLS checks.")
+    except BaseException:
+        failure(p,record);raise
+
+
 def activate(path):
     with lock():
         p=load(path,"activate");record,c=activation_preflight(p)
         g.need(input("Type approved candidate image ID to ACTIVATE: ").strip()==p["new_image"],"Cancelled")
         g.need(load(path,"activate")==p,"Activation approval changed")
         record,c=activation_preflight(p)
+        start_verified(p,record,c)
+
+
+def failed_activation_preflight(plan_path, recovery_path):
+    """Authorize a single reviewed retry of an exact failed health-start.
+
+    Refuse ambiguous failures, missing confinement, changed journal/configuration,
+    running consumers, stale approvals, or attempts to reuse another transaction.
+    No data, firewall, scheduler, or journal mutation occurs here.
+    """
+    p=load(plan_path,"activate")
+    review=g.read_record(recovery_path)
+    now=dt.datetime.now(dt.timezone.utc)
+    expires=dt.datetime.fromisoformat(review["expires_at"])
+    g.need(review.get("schema")==1 and review.get("approved") is True
+           and review.get("direction")=="retry-failed-activation"
+           and expires.tzinfo is not None and now<expires<=now+dt.timedelta(hours=24),
+           "Fresh specific retry approval required")
+    g.need(review.get("external_acceptance")=="unverified"
+           and review.get("scheduler_state")=="disabled"
+           and review.get("ingress_state")=="quiesced",
+           "Retry requires coordinated maintenance and incomplete acceptance")
+    for key in ("reviewer","evidence_ref","recovery_evidence_ref","scheduler_evidence_ref","ingress_evidence_ref"):
+        value=review.get(key)
+        g.need(isinstance(value,str) and 1<=len(value.strip())<=512,"Missing retry review: "+key)
+    g.need(review.get("activation_plan_sha256")==g.digest(plan_path),"Retry approval plan changed")
+    file=g.pending_path();g.protected(file)
+    g.need(0<file.stat().st_size<=16384,"Invalid failed journal size")
+    raw=file.read_bytes();journal_digest=hashlib.sha256(raw).hexdigest()
+    g.need(review.get("journal_sha256")==journal_digest,"Failed journal changed")
+    record=json.loads(raw,object_pairs_hook=g.unique_keys)
+    g.need(p["baseline"]=="stopped" and record.get("schema")==1
+           and record.get("offline") is True and record.get("baseline")=="stopped"
+           and record.get("phase")=="failure-stopped"
+           and record.get("plan_identity")==core_hash(p)
+           and all(record.get(k)==p[k] for k in ("old_image","new_image","checkpoint_id","checkpoint_sha256"))
+           and record.get("backup_verification","required")==p.get("backup_verification","required")
+           and record.get("backup_risk_accepted",False)==p.get("backup_risk_accepted",False)
+           and record.get("expected_boundary_sha256")==record.get("staged_boundary_sha256")==p["target_boundary_sha256"],
+           "Not an exact failed activation transaction")
+    g.need(review.get("candidate_id")==record.get("candidate_id")
+           and review.get("target_boundary_sha256")==p["target_boundary_sha256"]
+           and review.get("checkpoint_sha256")==p["checkpoint_sha256"],"Retry identity mismatch")
+    hold=g.APPROVALS/"successor-startup.hold.json"
+    held=g.read_record(hold)
+    g.need(held.get("kind")=="successor-acceptance-hold"
+           and held.get("successor_approved") is False
+           and review.get("hold_sha256")==g.digest(hold),"Startup hold changed")
+    name=review.get("remediation_evidence_name")
+    g.need(isinstance(name,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,100}\.json",name),"Invalid remediation evidence name")
+    evidence=g.APPROVALS/name
+    g.read_record(evidence)
+    g.need(review.get("remediation_evidence_sha256")==g.digest(evidence),"Remediation evidence changed")
+    checkpoint(p)
+    c=staged_candidate(p,record["candidate_id"])
+    state=c["State"]
+    g.need(stopped(c) and state.get("Status")=="exited"
+           and state.get("StartedAt") not in (None,"","0001-01-01T00:00:00Z")
+           and state.get("Health",{}).get("Status")=="unhealthy"
+           and state.get("OOMKilled") is False
+           and c["HostConfig"]["RestartPolicy"]["Name"]=="no"
+           and c.get("AppArmorProfile")=="docker-default"
+           and boundary_hash(c)==p["target_boundary_sha256"],
+           "Not an exact stopped unhealthy candidate")
+    g.need(g.image(p["old_tag"])["Id"]==p["old_image"],"Rollback image mismatch")
+    g.exclusive_profile(c)
+    compose_check(p["new_tag"])
+    g.run("python3","security/firewall.py","--check")
+    return p,review,record,c,raw
+
+
+def retry_activation(plan_path,recovery_path):
+    """Preserve failed history, then retry the same inspected container once."""
+    with lock():
+        p,review,record,c,raw=failed_activation_preflight(plan_path,recovery_path)
+        g.need(input("Type approved candidate image ID to RETRY ACTIVATE: ").strip()==p["new_image"],"Cancelled")
+        current=failed_activation_preflight(plan_path,recovery_path)
+        g.need(current[:3]==(p,review,record) and current[3]["Id"]==c["Id"] and current[4]==raw,
+               "Retry approval or failed transaction changed")
+        # Reuse the existing exclusive durable archive implementation. The
+        # pending journal is never removed and the previous bytes remain intact.
         try:
-            record=g.advance_journal(record,"offline-startup-intent")
-            # Start the already inspected ID, never compose up (which can recreate).
-            g.run("docker","start",c["Id"],timeout=90)
-            for _ in range(45):
-                try:
-                    if g.healthy() and g.container()["State"]["Health"]["Status"]=="healthy":break
-                except (OSError,ValueError,g.Stop):pass
-                time.sleep(2)
-            else:raise g.Stop("Candidate health timeout")
-            n=staged_candidate(p,c["Id"])
-            containment(n)
-            g.need(n["State"]["Running"] and boundary_hash(n)==p["target_boundary_sha256"],"Running boundary mismatch")
-            if pending_default_apparmor(c):
-                g.need(n.get("AppArmorProfile")=="docker-default","Default AppArmor not enforced after start")
-                label=g.run("docker","exec",n["Id"],"cat","/proc/self/attr/current").strip()
-                g.need(label=="docker-default (enforce)","Runtime AppArmor enforcement not verified")
-            g.run("python3","security/firewall.py","--check")
-            g.advance_journal(record,"local-checks-passed-external-acceptance-pending")
-            print("LOCAL ACCEPTANCE ONLY; complete independent phone/MCP/TLS checks.")
-        except BaseException:
-            failure(p,record);raise
+            from .transaction_closeout import persist_bytes
+        except ImportError:
+            from transaction_closeout import persist_bytes
+        digest=hashlib.sha256(raw).hexdigest()
+        archive=g.APPROVALS/("failed-activation-"+digest+".json")
+        persist_bytes(archive,raw)
+        g.need(g.pending_path().read_bytes()==raw and archive.read_bytes()==raw,
+               "Failed journal changed before retry")
+        # Freshly repeat every precondition after the archive is durable.
+        current=failed_activation_preflight(plan_path,recovery_path)
+        g.need(current[:3]==(p,review,record) and current[3]["Id"]==c["Id"] and current[4]==raw,
+               "Retry evidence changed")
+        retry_record=dict(record,prior_failed_journal_sha256=digest,
+                          retry_approval_sha256=g.digest(recovery_path))
+        start_verified(p,retry_record,current[3],require_runtime_apparmor=True)
 
 def prepare_draft(path,baseline,tag,expected,checkpoint_id,legacy_passkey=False,graphical_shared=False,stop_grace_upgrade=False,memory_upgrade=False):
     """Collect exact pins in an exclusive, unapproved root-only plan."""
@@ -624,7 +724,7 @@ def prepare_draft(path,baseline,tag,expected,checkpoint_id,legacy_passkey=False,
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode",choices=("draft","test","accept","stage","recover-stage","activate"))
+    parser.add_argument("mode",choices=("draft","test","accept","stage","recover-stage","activate","retry-activation"))
     parser.add_argument("--plan",type=Path,required=True)
     parser.add_argument("--baseline",choices=("stopped","absent"))
     parser.add_argument("--tag");parser.add_argument("--image-id");parser.add_argument("--checkpoint-id")
@@ -644,6 +744,9 @@ def main():
             g.need(a.recovery_plan is not None,"Specific recovery plan required")
             recover_stage(a.plan,a.recovery_plan)
         elif a.mode=="activate":activate(a.plan)
+        elif a.mode=="retry-activation":
+            g.need(a.recovery_plan is not None,"Specific retry approval required")
+            retry_activation(a.plan,a.recovery_plan)
         else:
             p=load(a.plan,"draft");preflight(p)
             if a.mode=="accept":
