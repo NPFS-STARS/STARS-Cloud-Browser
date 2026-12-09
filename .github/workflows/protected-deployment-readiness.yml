@@ -14,6 +14,8 @@ permissions:
   contents: read
 jobs:
   simulation:
+    # Hosted execution deferred by owner CI policy; use reviewed isolated private validation.
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

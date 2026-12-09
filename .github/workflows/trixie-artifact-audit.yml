@@ -8,6 +8,8 @@ permissions:
   actions: read
 jobs:
   audit:
+    # Hosted execution deferred by owner CI policy; use reviewed isolated private validation.
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:

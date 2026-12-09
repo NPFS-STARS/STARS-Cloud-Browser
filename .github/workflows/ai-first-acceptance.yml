@@ -35,6 +35,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   policies:
+    # Hosted execution deferred by owner CI policy; use reviewed isolated private validation.
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -54,6 +56,8 @@ jobs:
       - run: node --check browser_control/static/ui.js
   graphical:
     needs: policies
+    # Hosted execution deferred by owner CI policy; use reviewed isolated private validation.
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:

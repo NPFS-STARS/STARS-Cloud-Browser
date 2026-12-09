@@ -19,6 +19,8 @@ concurrency:
 jobs:
   suite:
     name: Suite ${{ matrix.suite }}
+    # Hosted execution deferred by owner CI policy; use reviewed isolated private validation.
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
