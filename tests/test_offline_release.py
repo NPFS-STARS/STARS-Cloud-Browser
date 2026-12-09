@@ -505,3 +505,104 @@ def test_legacy_passkey_wrong_section_rejected():
         o.preserve_legacy_passkey_declaration("services:\n  browser-passkeys:\nvolumes:\n  browser-profile:\n")
     with pytest.raises(g.Stop,match="volumes section"):
         o.preserve_legacy_passkey_declaration("volumes:\n  browser-passkeys:\nvolumes:\n  browser-profile:\n")
+
+
+def failed_retry_fixture(monkeypatch,tmp_path):
+    p,plan,current,calls,fault,extras,put=fixture(monkeypatch,tmp_path,"stopped")
+    o.stage(plan)
+    a=approval(p,plan,put)
+    monkeypatch.setattr(o.time,"sleep",lambda _:None)
+    monkeypatch.setattr(g,"healthy",lambda:False)
+    with pytest.raises(g.Stop,match="Candidate health timeout"):
+        o.activate(a)
+    c=current["c"]
+    c["State"].update(StartedAt="2026-01-01T00:00:00Z",OOMKilled=False,Health={"Status":"unhealthy"})
+    j=g.pending_path()
+    raw=j.read_bytes()
+    rec=json.loads(raw)
+    assert rec["phase"]=="failure-stopped"
+    hold=put(g.APPROVALS/"successor-startup.hold.json",json.dumps({
+        "kind":"successor-acceptance-hold","successor_approved":False}))
+    remed=put(g.APPROVALS/"synthetic-remediation.json",json.dumps({"synthetic":True}))
+    review={"schema":1,"approved":True,"direction":"retry-failed-activation",
+            "expires_at":(dt.datetime.now(dt.timezone.utc)+dt.timedelta(hours=1)).isoformat(),
+            "external_acceptance":"unverified","scheduler_state":"disabled","ingress_state":"quiesced",
+            "reviewer":"synthetic independent reviewer","evidence_ref":"fixture",
+            "recovery_evidence_ref":"fixture","scheduler_evidence_ref":"fixture","ingress_evidence_ref":"fixture",
+            "activation_plan_sha256":g.digest(a),"journal_sha256":g.digest(j),
+            "candidate_id":c["Id"],"target_boundary_sha256":rec["staged_boundary_sha256"],
+            "checkpoint_sha256":p["checkpoint_sha256"],"hold_sha256":g.digest(hold),
+            "remediation_evidence_name":remed.name,"remediation_evidence_sha256":g.digest(remed)}
+    rp=put(g.APPROVALS/"retry.json",json.dumps(review))
+    archive=g.APPROVALS/("failed-activation-"+g.digest(j)+".json")
+    original=g.run
+    def runner(*args,**kw):
+        if args[:2]==("docker","exec"):
+            assert args==("docker","exec",c["Id"],"cat","/proc/self/attr/current")
+            calls.append(args)
+            return "docker-default (enforce)"
+        out=original(*args,**kw)
+        if args[:2]==("docker","start"):
+            c["State"]["Health"]["Status"]="healthy"
+        return out
+    monkeypatch.setattr(g,"run",runner)
+    monkeypatch.setattr(g,"healthy",lambda:bool(c["State"]["Running"]))
+    return a,rp,review,c,calls,put,raw,archive,hold,remed
+
+
+def test_failed_retry_archives_exact_failure_and_verifies_runtime(monkeypatch,tmp_path):
+    a,rp,review,c,calls,put,raw,archive,hold,remed=failed_retry_fixture(monkeypatch,tmp_path)
+    o.retry_activation(a,rp)
+    assert archive.read_bytes()==raw
+    rec=json.loads(g.pending_path().read_text())
+    assert rec["prior_failed_journal_sha256"]==review["journal_sha256"]
+    assert rec["retry_approval_sha256"]==g.digest(rp)
+    assert rec["phase"]=="local-checks-passed-external-acceptance-pending"
+    assert c["State"]["Running"] and hold.is_file()
+    assert sum(x[:2]==("docker","start") for x in calls)==2
+    assert sum(x[:2]==("docker","exec") for x in calls)==1
+    with pytest.raises(g.Stop):o.retry_activation(a,rp)
+    assert sum(x[:2]==("docker","start") for x in calls)==2
+    assert archive.read_bytes()==raw
+
+
+@pytest.mark.parametrize("drift",["approval","expired","journal","hold","remediation","config","identity",
+                                  "boundary","running","healthy","never_started","oom","archive"])
+def test_failed_retry_refuses_drift_before_start(monkeypatch,tmp_path,drift):
+    a,rp,review,c,calls,put,raw,archive,hold,remed=failed_retry_fixture(monkeypatch,tmp_path)
+    if drift=="approval":review["approved"]=False;put(rp,json.dumps(review))
+    if drift=="expired":review["expires_at"]=(dt.datetime.now(dt.timezone.utc)-dt.timedelta(seconds=1)).isoformat();put(rp,json.dumps(review))
+    if drift=="journal":put(g.pending_path(),raw.decode()+" ")
+    if drift=="hold":put(hold,"{}")
+    if drift=="remediation":put(remed,"{}")
+    if drift=="config":put(g.ROOT/".env","SYNTHETIC=changed")
+    if drift=="identity":c["Id"]="3"*64
+    if drift=="boundary":c["Config"]["Env"]=["SYNTHETIC=changed"]
+    if drift=="running":c["State"]["Running"]=True;c["State"]["Status"]="running"
+    if drift=="healthy":c["State"]["Health"]["Status"]="healthy"
+    if drift=="never_started":c["State"]["StartedAt"]="0001-01-01T00:00:00Z"
+    if drift=="oom":c["State"]["OOMKilled"]=True
+    if drift=="archive":put(archive,"conflicting archive")
+    previous=g.pending_path().read_bytes()
+    with pytest.raises(g.Stop):o.retry_activation(a,rp)
+    assert g.pending_path().read_bytes()==previous
+    assert sum(x[:2]==("docker","start") for x in calls)==1
+
+
+def test_failed_retry_cancellation_preserves_pending(monkeypatch,tmp_path):
+    a,rp,review,c,calls,put,raw,archive,hold,remed=failed_retry_fixture(monkeypatch,tmp_path)
+    monkeypatch.setattr("builtins.input",lambda _: "cancel")
+    with pytest.raises(g.Stop,match="Cancelled"):o.retry_activation(a,rp)
+    assert g.pending_path().read_bytes()==raw and not archive.exists()
+    assert sum(x[:2]==("docker","start") for x in calls)==1
+
+
+def test_failed_retry_second_failure_requires_fresh_review(monkeypatch,tmp_path):
+    a,rp,review,c,calls,put,raw,archive,hold,remed=failed_retry_fixture(monkeypatch,tmp_path)
+    monkeypatch.setattr(g,"healthy",lambda:False)
+    with pytest.raises(g.Stop,match="Candidate health timeout"):o.retry_activation(a,rp)
+    assert archive.read_bytes()==raw and not c["State"]["Running"]
+    rec=json.loads(g.pending_path().read_text())
+    assert rec["phase"]=="failure-stopped" and rec["prior_failed_journal_sha256"]==review["journal_sha256"]
+    with pytest.raises(g.Stop):o.retry_activation(a,rp)
+    assert sum(x[:2]==("docker","start") for x in calls)==2
