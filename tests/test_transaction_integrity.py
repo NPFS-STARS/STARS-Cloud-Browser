@@ -230,3 +230,18 @@ def test_running_closeout_refuses_conflicting_archive(monkeypatch,tmp_path):
         t.finalize_running(ap,rp)
     assert g.pending_path().read_bytes()==raw and hold.exists()
     assert archive.read_text()=="conflict"
+
+
+def test_running_closeout_rejects_foreign_running_volume_consumer(monkeypatch,tmp_path):
+    ap,rp,review,obs,current,hold,wrapper,put,calls=setup_running_closeout(monkeypatch,tmp_path)
+    original=g.run
+    def runner(*args,**kw):
+        if args[:3]==("docker","ps","--no-trunc"):
+            return current["c"]["Id"]+"\n"+"9"*64+"\n"
+        return original(*args,**kw)
+    monkeypatch.setattr(g,"run",runner)
+    raw=g.pending_path().read_bytes()
+    with pytest.raises(g.Stop,match="Running volume consumer mismatch"):
+        t.finalize_running(ap,rp)
+    assert g.pending_path().read_bytes()==raw and hold.exists()
+    assert not list(g.APPROVALS.glob("accepted-journal-*.json"))
