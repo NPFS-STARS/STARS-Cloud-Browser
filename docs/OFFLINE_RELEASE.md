@@ -71,6 +71,10 @@ The expected exact volume name, mount destination, exclusive attachment, local
 driver, lack of options and full metadata fingerprint are rechecked at each
 stage. Compose declares the existing volume external by its exact name; it is
 not copied, relabeled, recreated or deleted. Fresh installs cannot use this path.
+On a subsequent stopped upgrade, keep the legacy metadata fingerprint and
+exclusive attachment checks. An already canonical external declaration is
+preserved byte-for-byte; conflicting or duplicate declarations fail closed.
+Do not reapply graphical/shared migration flags to an already migrated baseline.
 
 The optional `--graphical-shared` draft switch adds only the two reviewed
 render/profile environment values. The boundary comparison models exactly

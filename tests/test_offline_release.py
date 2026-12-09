@@ -456,3 +456,52 @@ def test_stop_grace_migration_is_explicit_and_checked(monkeypatch,tmp_path):
     current["c"]["Config"]["StopTimeout"]=10
     with pytest.raises(g.Stop,match="Wrong candidate stop grace period"):
         o.staged_candidate(p)
+
+
+def test_legacy_passkey_repeat_upgrade_preserves_exact_declaration(monkeypatch,tmp_path):
+    p,plan,current,calls,fault,extras,put=fixture(monkeypatch,tmp_path,"stopped")
+    co=g.ROOT/"compose.yaml"
+    declaration="  browser-passkeys:\n    external: true\n    name: "+o.PASSKEY_VOLUME+"\n"
+    prior=co.read_text().replace("pids_limit: 160","pids_limit: 256")
+    prior+="    mem_limit: 1200m\n    environment:\n      STARS_BROWSER_PROFILE: /data/profile\n"
+    prior+='      STARS_BROWSER_RENDER_MODE: "graphical"\n      STARS_BROWSER_PROFILE_ROLE: "shared"\n'
+    prior+="volumes:\n  browser-profile:\n"+declaration
+    put(co,prior)
+    p.update(old_pid_limit=256,legacy_passkey_volume_sha256="a"*64,
+             memory_upgrade_from_mib=1200,stop_timeout_from=None)
+    compose,guard=o.target_texts(p)
+    expected=prior.replace(OT,NT).replace("mem_limit: 1200m","mem_limit: 1536m")
+    expected=expected.replace("    restart: 'no'\n","    restart: 'no'\n    stop_grace_period: 55s\n")
+    assert compose==expected
+    assert compose.count(declaration)==1
+    assert o.preserve_legacy_passkey_declaration(compose)==compose
+
+
+def test_legacy_passkey_initial_adoption_preserves_other_volumes():
+    before="services:\n  browser:\n    image: fixture\nvolumes:\n  browser-passkeys:\n\n  browser-profile:\n"
+    after=before.replace("  browser-passkeys:\n","  browser-passkeys:\n    external: true\n    name: "+o.PASSKEY_VOLUME+"\n")
+    assert o.preserve_legacy_passkey_declaration(before)==after
+    assert o.preserve_legacy_passkey_declaration(after)==after
+
+
+@pytest.mark.parametrize("declaration",[
+    "  browser-passkeys: {}\n",
+    "  browser-passkeys:\n    external: false\n    name: "+o.PASSKEY_VOLUME+"\n",
+    "  browser-passkeys:\n    external: true\n    name: foreign-volume\n",
+    "  browser-passkeys:\n    external: true\n",
+    "  browser-passkeys:\n    external: true\n    name: "+o.PASSKEY_VOLUME+"\n    external: true\n",
+    "  browser-passkeys:\n    external: true\n    name: "+o.PASSKEY_VOLUME+"\n    driver: local\n",
+    "  browser-passkeys:\n  browser-passkeys:\n",
+    '  browser-passkeys:\n  "browser-passkeys":\n',
+    "  browser-passkeys:\n    <<: *foreign\n",
+])
+def test_legacy_passkey_conflicting_declarations_rejected(declaration):
+    with pytest.raises(g.Stop,match="legacy passkey declaration|Legacy passkey declaration"):
+        o.preserve_legacy_passkey_declaration("volumes:\n"+declaration)
+
+
+def test_legacy_passkey_wrong_section_rejected():
+    with pytest.raises(g.Stop,match="Legacy passkey declaration"):
+        o.preserve_legacy_passkey_declaration("services:\n  browser-passkeys:\nvolumes:\n  browser-profile:\n")
+    with pytest.raises(g.Stop,match="volumes section"):
+        o.preserve_legacy_passkey_declaration("volumes:\n  browser-passkeys:\nvolumes:\n  browser-profile:\n")
