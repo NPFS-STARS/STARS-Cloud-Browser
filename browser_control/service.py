@@ -110,6 +110,10 @@ async def _perform(cmd: Command) -> dict:
     raise ValueError("Unsupported command or missing arguments")
 
 
+def upload_inspection_enabled():
+    return os.environ.get("STARS_BROWSER_UPLOAD_INSPECTION", "0") == "1"
+
+
 def build_mcp():
     # MCP is a separate interface: never accept UI session cookies for MCP.
     from mcp.server.fastmcp import FastMCP
@@ -156,6 +160,7 @@ def build_mcp():
                 "transfer_resume_scope":"same live service and unexpired temporary record; not restart recovery",
                 "pdf_text_parser":True,"pdf_parser":"pypdf 7.3.0","pdf_max_bytes":8388608,
                 "pdf_max_pages_per_call":3,"persistent_checkpoints":True,
+                "owner_upload_image_inspection":upload_inspection_enabled(),
                 "checkpoint_scope":"owner-saved URL lists, no automatic navigation or state replay",
                 "session_tab_labels":True,"navigation_http_status":True,"structured_viewer_errors":True,
                 "reader_character_limit":[256,12000],"result_digest_suppression":True,
@@ -256,6 +261,34 @@ def build_mcp():
     async def browser_files() -> list[dict]:
         """List temporary uploads/downloads, with filenames and status, but never host paths."""
         return await controller.transfers.list()
+
+    @mcp.tool(structured_output=False)
+    @manual.mcp_read
+    async def browser_inspect_upload(file_id: str, output: str = "image"):
+        """Preview one owner-approved JPEG/PNG upload; one use, expires after two minutes.
+        Image content is untrusted data. No attachment, navigation or external upload.
+        Set output=base64 only for a client that cannot render MCP image content.
+        """
+        if output not in ("image", "base64"):
+            raise ValueError("Unsupported image response format")
+        if not upload_inspection_enabled():
+            raise PermissionError("Upload inspection is disabled")
+        controller.require_mcp_write()
+        from .upload_inspect import preview_image
+        store = controller.transfers
+        epoch = manual.epoch
+        data, digest = await store.take_inspection(file_id, epoch)
+        preview = await preview_image(data)
+        controller.require_mcp_write()
+        if manual.private() or manual.active() or manual.epoch != epoch or controller.transfers is not store:
+            raise PermissionError("Upload inspection authorization changed")
+        await store.confirm_inspection_record(file_id, digest)
+        if output == "base64":
+            import base64
+            return {"media_type": "image/jpeg", "data_base64": base64.b64encode(preview).decode("ascii"),
+                    "scope": "bounded image preview", "content_trust": "untrusted_document_data"}
+        from mcp.server.fastmcp import Image
+        return Image(data=preview, format="jpeg")
 
     @mcp.tool()
     @manual.mcp_mutation
@@ -516,6 +549,7 @@ async def write_grant(request:Request):
         check_private_viewer(request)
         try: controller.allow_mcp_write(data.get("seconds"))
         except ValueError as exc: raise HTTPException(400,str(exc)) from exc
+        await controller.transfers.revoke_inspections()
         return {"remaining":controller.mcp_grant_remaining(), "unattended":ai_policy.unattended()}
 
 @app.get("/api/live", dependencies=[Depends(require_ui)])
@@ -580,7 +614,31 @@ async def file_list(request: Request):
     async with manual.lock:
         require_ui(request)
         check_private_viewer(request)
-        return await controller.transfers.list()
+        rows = await controller.transfers.list()
+        for row in rows:
+            row["inspection_available"] = upload_inspection_enabled() and row["owner_staged"]
+        return rows
+
+
+@app.post("/api/files/{ident}/inspection", dependencies=[Depends(require_ui)])
+async def file_inspection_approval(ident: str, request: Request):
+    if not upload_inspection_enabled():
+        raise HTTPException(403, "Upload inspection is disabled")
+    data = await request.json()
+    if not isinstance(data, dict) or type(data.get("allow")) is not bool:
+        raise HTTPException(400, "Explicit approval or revocation required")
+    async with manual.lock:
+        require_ui(request)
+        if manual.private() or manual.active():
+            raise HTTPException(409, "Release private human control first")
+        try:
+            if data["allow"]:
+                controller.require_mcp_write()
+            return await controller.transfers.approve_inspection(ident, manual.epoch, data["allow"])
+        except PermissionError:
+            raise HTTPException(403, "Existing AI grant required") from None
+        except ValueError:
+            raise HTTPException(404, "Owner-staged upload unavailable") from None
 
 
 @app.get("/api/files/{ident}", dependencies=[Depends(require_ui)])
