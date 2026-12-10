@@ -64,8 +64,13 @@ COPY wheelhouse/pillow-13.0.0-cp312-cp312-linux_x86_64.whl /tmp/stars-wheelhouse
 COPY scripts/check_pillow_runtime.py /tmp/stars-wheelhouse/
 RUN test "$(dpkg --print-architecture)" = amd64 \
     && python -c 'import sys; assert sys.version_info[:2] == (3, 12)' \
+    # Resolve the reviewed local wheel separately: pip otherwise prefers a manylinux candidate. \
+    && grep '^Pillow==' /app/requirements.wheels-linux-amd64-cp312.lock > /tmp/stars-wheelhouse/pillow.lock \
+    && test "$(wc -l < /tmp/stars-wheelhouse/pillow.lock)" = 1 \
+    && python -m pip install --no-index --no-deps --no-cache-dir --require-hashes --only-binary=:all: --no-compile \
+       --find-links /tmp/stars-wheelhouse -r /tmp/stars-wheelhouse/pillow.lock \
     && python -m pip install --no-cache-dir --require-hashes --only-binary=:all: --no-compile \
-       --find-links /tmp/stars-wheelhouse -r /app/requirements.wheels-linux-amd64-cp312.lock \
+       -r /app/requirements.wheels-linux-amd64-cp312.lock \
     && python -m pip check \
     && python /tmp/stars-wheelhouse/check_pillow_runtime.py \
     && rm -rf /tmp/stars-wheelhouse
