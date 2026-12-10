@@ -426,3 +426,37 @@ async def test_download_task_count_is_bounded(tmp_path):
     assert len(store.tasks)==MAX_FILES
     await store.close()
     assert not store.tasks and not store.records
+
+
+@pytest.mark.asyncio
+async def test_owner_upload_inspection_requires_ui_and_one_use(service_module, monkeypatch):
+    from browser_control.security import issue_session
+    from browser_control import upload_inspect
+    monkeypatch.setenv("STARS_BROWSER_UPLOAD_INSPECTION", "1")
+    browser = service_module.controller
+    tools = service_module.mcp.tools
+    async def mock_preview(raw):
+        assert raw == b"synthetic image fixture"
+        return b"\xff\xd8synthetic preview\xff\xd9"
+    monkeypatch.setattr(upload_inspect, "preview_image", mock_preview)
+    transport = httpx.ASGITransport(app=service_module.app)
+    headers = {"X-STARS-BROWSER-UI": "1", "Origin": "https://private.ts.net"}
+    async with httpx.AsyncClient(transport=transport, base_url="https://private.ts.net") as client:
+        client.cookies.set("stars_browser_session", issue_session("s" * 48))
+        res = await client.post("/api/files/upload", files={"file": ("fixture.png", b"synthetic image fixture")}, headers=headers)
+        assert res.status_code == 200
+        ident = res.json()["id"]
+        path = f"/api/files/{ident}/inspection"
+        browser.allow_mcp_write(300)
+        with pytest.raises(PermissionError):
+            await tools["browser_inspect_upload"](ident, output="base64")
+        assert (await client.post(path, json={"allow": True})).status_code == 403
+        assert (await client.post(path, json={"allow": True}, headers=headers)).status_code == 200
+        result = await tools["browser_inspect_upload"](ident, output="base64")
+        assert base64.b64decode(result["data_base64"]) == b"\xff\xd8synthetic preview\xff\xd9"
+        with pytest.raises(PermissionError):
+            await tools["browser_inspect_upload"](ident, output="base64")
+        assert (await client.post(path, json={"allow": True}, headers=headers)).status_code == 200
+        assert (await client.post("/api/grant", json={"seconds": 300}, headers=headers)).status_code == 200
+        with pytest.raises(PermissionError):
+            await tools["browser_inspect_upload"](ident, output="base64")
