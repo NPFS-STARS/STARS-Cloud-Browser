@@ -60,7 +60,7 @@ async def test_upload_limits_and_empty_files(tmp_path):
     store = TransferStore(tmp_path)
     empty = await store.upload(UploadFile(io.BytesIO(b''), filename='empty.txt'))
     assert empty['size'] == 0
-    with pytest.raises(ValueError, match='16 MiB'):
+    with pytest.raises(ValueError, match='64 MiB'):
         await store.upload(UploadFile(io.BytesIO(b'x' * (MAX_FILE_BYTES + 1)), filename='big.bin'))
     assert [r['name'] for r in await store.list()] == ['empty.txt']
     assert not (tmp_path / 'big.bin').exists()
@@ -429,9 +429,9 @@ async def test_download_task_count_is_bounded(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_owner_upload_inspection_requires_ui_and_one_use(service_module, monkeypatch):
+async def test_shared_file_inspection_follows_ai_authorization(service_module, monkeypatch):
     from browser_control.security import issue_session
-    from browser_control import upload_inspect
+    from browser_control import upload_inspect, ai_policy
     monkeypatch.setenv("STARS_BROWSER_UPLOAD_INSPECTION", "1")
     browser = service_module.controller
     tools = service_module.mcp.tools
@@ -446,17 +446,15 @@ async def test_owner_upload_inspection_requires_ui_and_one_use(service_module, m
         res = await client.post("/api/files/upload", files={"file": ("fixture.png", b"synthetic image fixture")}, headers=headers)
         assert res.status_code == 200
         ident = res.json()["id"]
-        path = f"/api/files/{ident}/inspection"
+        monkeypatch.setattr(ai_policy, "unattended", lambda: True)
+        for _ in range(2):
+            result = await tools["browser_inspect_upload"](ident, output="base64")
+            assert base64.b64decode(result["data_base64"]) == b"\xff\xd8synthetic preview\xff\xd9"
+        result = await tools["browser_read_staged_file"](ident)
+        assert base64.b64decode(result["data_base64"]) == b"synthetic image fixture"
+        monkeypatch.setattr(ai_policy, "unattended", lambda: False)
         browser.allow_mcp_write(300)
-        with pytest.raises(PermissionError):
-            await tools["browser_inspect_upload"](ident, output="base64")
-        assert (await client.post(path, json={"allow": True})).status_code == 403
-        assert (await client.post(path, json={"allow": True}, headers=headers)).status_code == 200
-        result = await tools["browser_inspect_upload"](ident, output="base64")
-        assert base64.b64decode(result["data_base64"]) == b"\xff\xd8synthetic preview\xff\xd9"
-        with pytest.raises(PermissionError):
-            await tools["browser_inspect_upload"](ident, output="base64")
-        assert (await client.post(path, json={"allow": True}, headers=headers)).status_code == 200
-        assert (await client.post("/api/grant", json={"seconds": 300}, headers=headers)).status_code == 200
+        assert await tools["browser_inspect_upload"](ident, output="base64")
+        browser.allow_mcp_write(0)
         with pytest.raises(PermissionError):
             await tools["browser_inspect_upload"](ident, output="base64")
