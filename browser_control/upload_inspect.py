@@ -1,10 +1,10 @@
-"""One-shot staged-image preview; uses a bounded subprocess and no caller paths."""
+"""Shared staged-image preview; uses a bounded subprocess and no caller paths."""
 import asyncio
 import sys
 from pathlib import Path
 
-MAX_INPUT = 8 * 1024 * 1024
-MAX_OUTPUT = 256 * 1024
+MAX_INPUT = 64 * 1024 * 1024
+MAX_OUTPUT = 768 * 1024
 
 async def _bounded_read(reader):
     result = bytearray()
@@ -18,7 +18,7 @@ async def _bounded_read(reader):
 
 async def preview_image(data):
     if not 0 < len(data) <= MAX_INPUT:
-        raise ValueError("Image inspection supports at most 8 MiB")
+        raise ValueError("Image inspection supports at most 64 MiB")
     if not (data.startswith(b"\xff\xd8") or data.startswith(b"\x89PNG\r\n\x1a\n")):
         raise ValueError("Only JPEG and PNG uploads are supported")
     worker = Path(__file__).with_name("image_preview_worker.py")
@@ -38,7 +38,7 @@ async def preview_image(data):
     tasks = [asyncio.create_task(send()), asyncio.create_task(_bounded_read(proc.stdout)),
              asyncio.create_task(proc.wait())]
     try:
-        _, result, _ = await asyncio.wait_for(asyncio.gather(*tasks), timeout=6)
+        _, result, _ = await asyncio.wait_for(asyncio.gather(*tasks), timeout=15)
     finally:
         if proc.returncode is None:
             try:
