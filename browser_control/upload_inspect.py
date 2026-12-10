@@ -29,8 +29,9 @@ async def preview_image(data):
         env={"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}, cwd="/tmp")
     async def send():
         try:
-            proc.stdin.write(data)
-            await proc.stdin.drain()
+            for offset in range(0, len(data), 256 * 1024):
+                proc.stdin.write(data[offset:offset + 256 * 1024])
+                await proc.stdin.drain()
         except (BrokenPipeError, ConnectionResetError):
             pass
         finally:
