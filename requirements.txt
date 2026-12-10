@@ -6,3 +6,4 @@ python-multipart==0.0.34
 webauthn==2.7.0
 httpx==0.29.0
 pypdf==7.3.0
+Pillow==13.0.0
