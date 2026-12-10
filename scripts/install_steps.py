@@ -34,9 +34,9 @@ def helper(name, *args):
 
 def commands(a):
     if a.step == "healthy-prepare":
-        ids = identity(a.tag, a.image_id)
-        return [helper("release_guard.py", mode, *ids) for mode in ("doctor", "test", "smoke", "accept")
-                if mode != "doctor"]  # doctor is separately available; no absent-state inference
+        identity(a.tag, a.image_id)
+        version = a.tag.removeprefix("stars-cloud-browser:").removesuffix("-local")
+        return [helper("release_guard.py", "prepare-only", version, "--image-id", a.image_id)]
     if a.step == "offline-draft":
         ids = identity(a.tag, a.image_id)
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", a.checkpoint_id):
@@ -56,6 +56,8 @@ def commands(a):
     if a.step == "observe-running":
         return [helper("transaction_closeout.py", "observe-running", "--plan", plan_path(a.plan))]
     if a.step == "finalize-running":
+        if plan_path(a.plan) == plan_path(a.review):
+            raise ValueError("Closeout review must be a separate protected record")
         return [helper("transaction_closeout.py", "finalize-running", "--plan", plan_path(a.plan),
                        "--review", plan_path(a.review))]
     if a.step == "journal":
