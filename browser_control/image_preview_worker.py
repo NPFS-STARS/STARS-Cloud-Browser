@@ -7,8 +7,25 @@ MAX_INPUT = 64 * 1024 * 1024
 MAX_OUTPUT = 768 * 1024
 MAX_PIXELS = 64_000_000
 
+def reduce_image(im, factor):
+    from PIL import Image
+    # Alpha-aware Pillow reduction otherwise allocates a second full-size
+    # premultiplied image. Work in factor-aligned strips instead.
+    if im.mode not in ("RGBA", "LA"):
+        return im.reduce(factor)
+    width, height = im.size
+    result = Image.new(im.mode, ((width + factor - 1) // factor,
+                                 (height + factor - 1) // factor))
+    step = factor * 32
+    for y in range(0, height, step):
+        with im.crop((0, y, width, min(height, y + step))) as tile:
+            with tile.reduce(factor) as reduced:
+                result.paste(reduced, (0, y // factor))
+    return result
+
+
 def main():
-    resource.setrlimit(resource.RLIMIT_AS, (640 * 1024 * 1024,) * 2)
+    resource.setrlimit(resource.RLIMIT_AS, (896 * 1024 * 1024,) * 2)
     resource.setrlimit(resource.RLIMIT_CPU, (8, 8))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
@@ -31,7 +48,7 @@ def main():
         # resampling pass; release the full-resolution buffer promptly.
         factor = max(im.width, im.height) // 2048
         if factor > 1:
-            reduced = im.reduce(factor)
+            reduced = reduce_image(im, factor)
             im.close()
         else:
             reduced = im
