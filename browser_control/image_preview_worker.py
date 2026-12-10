@@ -3,13 +3,13 @@ import io
 import resource
 import sys
 
-MAX_INPUT = 8 * 1024 * 1024
-MAX_OUTPUT = 256 * 1024
-MAX_PIXELS = 8_000_000
+MAX_INPUT = 64 * 1024 * 1024
+MAX_OUTPUT = 768 * 1024
+MAX_PIXELS = 64_000_000
 
 def main():
-    resource.setrlimit(resource.RLIMIT_AS, (256 * 1024 * 1024,) * 2)
-    resource.setrlimit(resource.RLIMIT_CPU, (3, 3))
+    resource.setrlimit(resource.RLIMIT_AS, (640 * 1024 * 1024,) * 2)
+    resource.setrlimit(resource.RLIMIT_CPU, (8, 8))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
     resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
@@ -19,19 +19,20 @@ def main():
     if not 0 < len(raw) <= MAX_INPUT:
         raise ValueError("Invalid image size")
     with Image.open(io.BytesIO(raw), formats=("JPEG", "PNG")) as im:
-        if not 0 < im.width <= 4096 or not 0 < im.height <= 4096 or im.width * im.height > MAX_PIXELS:
+        if not 0 < im.width <= 16384 or not 0 < im.height <= 16384 or im.width * im.height > MAX_PIXELS:
             raise ValueError("Image dimensions exceed limit")
         if getattr(im, "n_frames", 1) != 1:
             raise ValueError("Animated images are unsupported")
         im.verify()
     with Image.open(io.BytesIO(raw), formats=("JPEG", "PNG")) as im:
-        im.load()
-        im.thumbnail((1024, 1024))
+        if im.format == 'JPEG':
+            im.draft('RGB', (2048, 2048))
+        im.thumbnail((2048, 2048))
         # Fresh RGB canvas strips source metadata, profiles and ancillary chunks.
         rgba = im.convert("RGBA")
         clean = Image.new("RGB", rgba.size, "white")
         clean.paste(rgba, mask=rgba.getchannel("A"))
-        for quality in (80, 65, 45):
+        for quality in (85, 70, 50, 35):
             out = io.BytesIO()
             clean.save(out, format="JPEG", quality=quality)
             if out.tell() <= MAX_OUTPUT:
