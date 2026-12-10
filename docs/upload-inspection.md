@@ -16,9 +16,9 @@ file access; unsupported image formats remain readable as original bytes.
 Source images: JPEG/PNG, up to 64 million pixels and 16384 pixels per
 dimension. Input transfer limit is 64 MiB per file, with the existing 64 MiB
 aggregate staging budget and single concurrent HTTP upload. Preview is at
-most 2048 pixels per dimension and 768 KiB. The decoder uses a 640 MiB
-address-space ceiling, eight CPU seconds and 15-second parent timeout.
-JPEG reduced-resolution decoding is preferred. The worker is not a general
+most 2048 pixels per dimension and 768 KiB. The decoder uses an 896 MiB
+virtual address-space ceiling, eight CPU seconds and 15-second parent timeout.
+JPEG reduced-resolution decoding is preferred. Large PNGs use staged integer reduction; alpha images reduce in aligned strips rather than allocating a second full-resolution image. Input pipe writes are bounded to 256 KiB. The existing 1536 MiB service memory ceiling remains unchanged. The worker is not a general
 file execution facility. Image preview can be disabled through
 STARS_BROWSER_UPLOAD_INSPECTION=0 without removing original file reads.
 
