@@ -27,9 +27,18 @@ def main():
     with Image.open(io.BytesIO(raw), formats=("JPEG", "PNG")) as im:
         if im.format == 'JPEG':
             im.draft('RGB', (2048, 2048))
-        im.thumbnail((2048, 2048))
+        # Reduce large decoded PNGs by an integer factor before the final
+        # resampling pass; release the full-resolution buffer promptly.
+        factor = max(im.width, im.height) // 2048
+        if factor > 1:
+            reduced = im.reduce(factor)
+            im.close()
+        else:
+            reduced = im
+        reduced.thumbnail((2048, 2048))
         # Fresh RGB canvas strips source metadata, profiles and ancillary chunks.
-        rgba = im.convert("RGBA")
+        rgba = reduced.convert("RGBA")
+        reduced.close()
         clean = Image.new("RGB", rgba.size, "white")
         clean.paste(rgba, mask=rgba.getchannel("A"))
         for quality in (85, 70, 50, 35):
