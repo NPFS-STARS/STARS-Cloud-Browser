@@ -52,7 +52,7 @@ async def test_ai_staged_and_integrity(tmp_path):
         await store.inspect_bytes(ident)
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fmt,size", [("JPEG",(8160,6120)),("PNG",(1400,900))])
+@pytest.mark.parametrize("fmt,size", [("JPEG",(8160,6120)),("PNG",(1400,900)),("PNG",(8160,6120)),("PNG",(8000,8000))])
 async def test_preview_is_bounded_and_reencoded(fmt,size):
     result = await preview_image(fixture_image(fmt,size))
     assert len(result) <= MAX_OUTPUT
@@ -67,3 +67,14 @@ async def test_invalid_and_oversized_preview_rejected():
     for data in (b"not an image", b"\xff\xd8invalid", b"x" * (MAX_INPUT + 1)):
         with pytest.raises(ValueError):
             await preview_image(data)
+
+@pytest.mark.asyncio
+async def test_full_resolution_alpha_png():
+    out = io.BytesIO()
+    with Image.new("RGBA", (8000, 8000), (0, 0, 255, 150)) as fixture:
+        fixture.save(out, format="PNG")
+    result = await preview_image(out.getvalue())
+    assert len(result) <= MAX_OUTPUT
+    with Image.open(io.BytesIO(result)) as image:
+        assert image.size == (2048, 2048)
+        image.load()
