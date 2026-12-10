@@ -19,7 +19,7 @@ async def _bounded_read(reader):
 async def preview_image(data):
     if not 0 < len(data) <= MAX_INPUT:
         raise ValueError("Image inspection supports at most 8 MiB")
-    if not (data.startswith(b"\\xff\\xd8") or data.startswith(b"\\x89PNG\\r\\n\\x1a\\n")):
+    if not (data.startswith(b"\xff\xd8") or data.startswith(b"\x89PNG\r\n\x1a\n")):
         raise ValueError("Only JPEG and PNG uploads are supported")
     worker = Path(__file__).with_name("image_preview_worker.py")
     proc = await asyncio.create_subprocess_exec(
@@ -52,6 +52,6 @@ async def preview_image(data):
         while await proc.stdout.read(16384):
             pass
         await proc.wait()
-    if proc.returncode or not result.startswith(b"\\xff\\xd8") or not result.endswith(b"\\xff\\xd9"):
+    if proc.returncode or not result.startswith(b"\xff\xd8") or not result.endswith(b"\xff\xd9"):
         raise ValueError("Image decoding failed or exceeded resource limits")
     return result
