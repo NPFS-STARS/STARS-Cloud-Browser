@@ -22,8 +22,10 @@ JPEG reduced-resolution decoding is preferred. Large PNGs use staged integer red
 file execution facility. Image preview can be disabled through
 STARS_BROWSER_UPLOAD_INSPECTION=0 without removing original file reads.
 
-Pillow 13.0.0 candidate wheel bytes, native bundled library advisory/license
-closure, high-resolution JPEG/PNG, large upload memory pressure, privacy
-regression, wire negotiation and attended Android acceptance must be qualified
-on a separate candidate before deployment. No live change is implied.
+The reviewed minimal Pillow 13.0.0 wheel replaces the upstream binary; see
+pillow-minimal-build.md and security/pillow-minimal-build.json. Exact wheel
+and 64 MP decoder qualification passed in isolation. Full candidate native
+package/notice review, concurrent large upload/browser memory pressure, privacy
+regression, wire negotiation and attended Android acceptance remain required.
+No live change is implied.
 Rollback: revert the branch or disable image previews; no migration is required.
