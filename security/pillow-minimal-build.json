@@ -1,0 +1,97 @@
+{
+  "schema": "stars.pillow-minimal-build.v1",
+  "status": "same-toolchain-repeatable; isolated-runtime-tested; not deployed",
+  "upstream": {
+    "version": "13.0.0",
+    "sdist": "pillow-13.0.0.tar.gz",
+    "sha256": "cdcd1ba258178f7356d74170c9a81ba4eab6a5d55748bc402a5a2a6fe6be3510",
+    "license": "MIT-CMU"
+  },
+  "artifact": {
+    "filename": "pillow-13.0.0-cp312-cp312-linux_x86_64.whl",
+    "size": 586746,
+    "sha256": "88f1ccce2d3999e2a037dbf8d9bcf54143e24953a299b31bdefc45ba65910702",
+    "platform": "Debian trixie amd64, CPython 3.12",
+    "bundled_native_libraries": []
+  },
+  "build": {
+    "base_image_id": "sha256:bf5fb6279f1a6de129fef0458906805024756d3a0d1c1a876b5ab25eed8c8c34",
+    "builder_image_id": "sha256:62d0486f289c8165f4f6e73dffbbfc254449d07088b842b0684e371a0fcd5459",
+    "python": "3.12.16",
+    "gcc": "14.2.0-19",
+    "glibc_dev": "2.41-12+deb13u6",
+    "source_date_epoch": 1796601600,
+    "environment": {
+      "CFLAGS": "-g0 -O2",
+      "CXXFLAGS": "-g0 -O2",
+      "PYTHONHASHSEED": "0",
+      "MAX_CONCURRENCY": "1"
+    },
+    "python_build_inputs": [
+      {
+        "filename": "setuptools-80.9.0-py3-none-any.whl",
+        "sha256": "062d34222ad13e0cc312a4c02d73f059e86a4acbfbdea8f8f76b28c99f306922"
+      },
+      {
+        "filename": "pybind11-3.0.1-py3-none-any.whl",
+        "sha256": "aa8f0aa6e0a94d3b64adfc38f560f33f15e589be2175e103c0a33c6bce55ee89"
+      },
+      {
+        "filename": "wheel-0.45.1-py3-none-any.whl",
+        "sha256": "708e7481cc80179af0e556bbf0cc00b8444c7321e2700b8d8580231d13017248"
+      }
+    ],
+    "enabled": [
+      "jpeg",
+      "zlib"
+    ],
+    "disabled": [
+      "tiff",
+      "freetype",
+      "raqm",
+      "lcms",
+      "webp",
+      "jpeg2000",
+      "imagequant",
+      "xcb",
+      "avif"
+    ],
+    "matching_clean_compilations": 3
+  },
+  "runtime_native": [
+    {
+      "package": "libjpeg62-turbo",
+      "version": "1:2.1.5-4",
+      "soname": "libjpeg.so.62",
+      "license": "IJG; BSD-3-Clause; Zlib (see Debian copyright)"
+    },
+    {
+      "package": "zlib1g",
+      "version": "1:1.3.dfsg+really1.3.1-1+deb13u1",
+      "soname": "libz.so.1",
+      "license": "Zlib (see Debian copyright)"
+    },
+    {
+      "package": "libc6",
+      "version": "2.41-12+deb13u5",
+      "sonames": [
+        "libc.so.6",
+        "libm.so.6",
+        "ld-linux-x86-64.so.2"
+      ],
+      "license": "LGPL-2.1-or-later and other component notices; see Debian copyright"
+    }
+  ],
+  "tests": {
+    "decoder_pass": 6,
+    "peak_memory_bytes": 585572352,
+    "oom_kills": 0,
+    "originals_unchanged": true
+  },
+  "limitations": [
+    "Same retained builder; independent host reproducibility not established",
+    "Full candidate dependency security/license closure, browser memory pressure and real MCP acceptance pending",
+    "Not a manylinux wheel; qualify the exact distribution and ABI",
+    "Complete build package inventory and binary retained separately; not a public binary release"
+  ]
+}
