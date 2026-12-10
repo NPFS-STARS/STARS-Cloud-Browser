@@ -73,6 +73,35 @@ class FixtureTests(unittest.TestCase):
         with tarfile.open(fileobj=layer([("fixture", b"new")])) as archive:
             right = consumer.layer_entries(archive)
         self.assertEqual(consumer.compare([left], [right])[0]["counts"]["content"], 1)
+    def test_invalid_metadata_provider_results(self):
+        for value in (None, "0" * 64, b"", b"x" * 31, b"x" * 33, bytearray(32)):
+            with self.subTest(value_type=type(value).__name__):
+                with tarfile.open(fileobj=layer([("fixture", b"data")])) as archive:
+                    with self.assertRaisesRegex(RuntimeError, "Invalid selected metadata digest"):
+                        consumer.layer_entries(archive, metadata_digest=lambda _: value)
+
+    def test_metadata_only_change(self):
+        def rows(mode):
+            out = io.BytesIO()
+            with tarfile.open(fileobj=out, mode="w") as archive:
+                info = tarfile.TarInfo("fixture")
+                info.mode = mode
+                info.size = 4
+                archive.addfile(info, io.BytesIO(b"data"))
+            out.seek(0)
+            with tarfile.open(fileobj=out) as archive:
+                return consumer.layer_entries(archive, metadata_digest=Oracle().sha256)
+        before, after = rows(0o600), rows(0o644)
+        self.assertEqual(before[0][1], after[0][1])
+        self.assertNotEqual(before[0][2], after[0][2])
+        counts = consumer.compare([before], [after])[0]["counts"]
+        self.assertEqual(counts["metadata"], 1)
+        self.assertEqual(counts["content"], 0)
+
+    def test_stream_rejects_extra_bytes(self):
+        with self.assertRaises(ValueError):
+            consumer.hash_stream(io.BytesIO(b"abcd"), 3)
+
     def test_truncation(self):
         with self.assertRaises(ValueError):
             consumer.hash_stream(io.BytesIO(b"abc"), 4)
