@@ -7,6 +7,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import install_steps as steps
 import install_preflight as pre
+import release_guard as guard
 
 
 class InstallStages(TestCase):
@@ -19,7 +20,7 @@ class InstallStages(TestCase):
 
     def test_healthy_preparation_never_applies(self):
         cmds = steps.commands(self.args("healthy-prepare", "--tag", self.tag, "--image-id", self.image))
-        self.assertEqual([x[4] for x in cmds], ["test", "smoke", "accept"])
+        self.assertEqual([x[4] for x in cmds], ["prepare-only"])
         self.assertTrue(all("cutover" not in x and "upgrade" not in x for x in cmds))
 
     def test_draft_explicit_baseline(self):
@@ -60,6 +61,39 @@ class InstallStages(TestCase):
         argv = steps.commands(a)
         self.assertEqual(len(argv), 1)
         self.assertIn("--review", argv[0])
+
+    def test_same_closeout_review_rejected(self):
+        a = self.args("finalize-running", "--plan", self.plan, "--review", self.plan)
+        with self.assertRaises(ValueError):
+            steps.commands(a)
+
+    def test_prepare_only_never_activates(self):
+        with patch.object(guard.os.path, "lexists", return_value=False), \
+             patch.object(guard, "smoke") as smoke, \
+             patch.object(guard, "runtime_acceptance") as accept, \
+             patch.object(guard, "prepare_draft") as draft, \
+             patch.object(guard, "cutover") as cutover:
+            guard.prepare_only("0.9.1-rc1", self.image)
+            smoke.assert_called_once_with(self.tag, self.image)
+            accept.assert_called_once_with(self.tag, self.image)
+            draft.assert_called_once_with("0.9.1-rc1", self.tag, self.image)
+            cutover.assert_not_called()
+
+    def test_prepare_only_existing_plan_fails_closed(self):
+        with patch.object(guard.os.path, "lexists", side_effect=[False, True]), \
+             patch.object(guard, "smoke") as smoke:
+            with self.assertRaises(guard.Stop):
+                guard.prepare_only("0.9.1-rc1", self.image)
+            smoke.assert_not_called()
+
+    def test_prepare_only_failed_acceptance_never_drafts(self):
+        with patch.object(guard.os.path, "lexists", return_value=False), \
+             patch.object(guard, "smoke"), \
+             patch.object(guard, "runtime_acceptance", side_effect=guard.Stop("blocked")), \
+             patch.object(guard, "prepare_draft") as draft:
+            with self.assertRaises(guard.Stop):
+                guard.prepare_only("0.9.1-rc1", self.image)
+            draft.assert_not_called()
 
     @patch.object(pre.bundle, "verify")
     @patch.object(pre.bundle, "digest", return_value="b" * 64)
