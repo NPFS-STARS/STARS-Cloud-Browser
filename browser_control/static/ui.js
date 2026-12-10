@@ -401,6 +401,29 @@ function fileRow(file) {
       attach.textContent = 'Attach to page';
       attach.addEventListener('click', () => execute('attach_file', {file_id:file.id, selector:$('fileSelector').value}));
       actions.appendChild(attach);
+      if (file.inspection_available === true && !privacyActive && !manualOwned) {
+        for (const allow of [true, false]) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = allow ? 'Allow AI image preview once' : 'Revoke image preview';
+          button.addEventListener('click', async () => {
+            if (privacyActive || manualOwned || document.hidden) return;
+            if (allow && !confirm('Allow the AI to receive one bounded image preview of this file within two minutes?')) return;
+            const epoch = viewerEpoch;
+            button.disabled = true;
+            try {
+              await api('/api/files/' + file.id + '/inspection', {
+                method:'POST', headers:{'Content-Type':'application/json','X-STARS-BROWSER-UI':'1'},
+                body:JSON.stringify({allow})
+              });
+              if (epoch === viewerEpoch) showStatus(allow ? 'Image preview approved once for 2 minutes' : 'Image preview approval revoked');
+            } catch (err) {
+              if (epoch === viewerEpoch) showStatus('File inspection: ' + err.message);
+            } finally { button.disabled = false; }
+          });
+          actions.appendChild(button);
+        }
+      }
     }
     const remove = document.createElement('button');
     remove.type = 'button';
