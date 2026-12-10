@@ -616,7 +616,8 @@ async def file_list(request: Request):
         check_private_viewer(request)
         rows = await controller.transfers.list()
         for row in rows:
-            row["inspection_available"] = upload_inspection_enabled() and row["owner_staged"]
+            row["inspection_available"] = (upload_inspection_enabled() and row.get("owner_staged", False)
+                                               and 0 < row["size"] <= 8 * 1024 * 1024)
         return rows
 
 
