@@ -44,12 +44,24 @@ def verify(core):
     files = [("empty", b""), ("fixture", bytes(range(256)) * 4096),
              ("unicode", "synthetic \u03bb".encode())]
     with tarfile.open(fileobj=layer(files)) as archive:
-        actual = consumer.layer_entries(archive)
+        legacy = consumer.layer_entries(archive)
+    with tarfile.open(fileobj=layer(files)) as archive:
+        actual = consumer.layer_entries(archive, metadata_digest=core.sha256)
     with tarfile.open(fileobj=layer(files)) as archive:
         expected = [[m.name, core.sha256(raw).hex(), core.sha256(metadata(m)).hex()]
                     for m, (_, raw) in zip(archive, files)]
-    if actual != expected or len(actual) != len(files):
+    if actual != expected or actual != legacy or len(actual) != len(files):
         raise AssertionError("Consumer archive fingerprint mismatch")
+    def broken(_):
+        raise RuntimeError("Selected metadata provider failed")
+    with tarfile.open(fileobj=layer(files)) as archive:
+        try:
+            consumer.layer_entries(archive, metadata_digest=broken)
+        except RuntimeError as exc:
+            if str(exc) != "Selected metadata provider failed":
+                raise
+        else:
+            raise AssertionError("Selected metadata provider silently bypassed")
     return len(files)
 
 class FixtureTests(unittest.TestCase):
