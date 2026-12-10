@@ -8,6 +8,7 @@ import hashlib
 import os
 import re
 import secrets
+import stat
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +21,8 @@ MAX_MCP_BYTES = 256 * 1024
 FILE_TTL = 30 * 60
 CHUNK = 256 * 1024
 DOWNLOAD_TIMEOUT = 180
+MAX_INSPECTION_BYTES = 8 * 1024 * 1024
+INSPECTION_TTL = 120
 
 
 def safe_name(name: str) -> str:
@@ -40,12 +43,15 @@ class Record:
     state: str = 'ready'
     error: str = ''
     sha256: str | None = None
+    owner_staged: bool = False
+    inspection_until: float = 0.0
+    inspection_epoch: int = -1
 
     def summary(self) -> dict[str, Any]:
         return {"id": self.id, "name": self.name, "size": self.size,
                 "direction": self.direction, "state": self.state,
                 "created": int(self.created), "error": self.error,
-                "sha256": self.sha256}
+                "sha256": self.sha256, "owner_staged": self.owner_staged}
 
 
 class TransferStore:
@@ -93,6 +99,7 @@ class TransferStore:
         async with self.lock:
             rec = self._new(file.filename or 'upload', 'upload')
             size = 0
+            digest = hashlib.sha256()
             try:
                 with rec.path.open('xb') as dest:
                     os.chmod(rec.path, 0o600)
@@ -100,7 +107,10 @@ class TransferStore:
                         size += len(chunk)
                         self._reserve(size)
                         dest.write(chunk)
+                        digest.update(chunk)
                 rec.size = size
+                rec.sha256 = digest.hexdigest()
+                rec.owner_staged = True
                 self.records[rec.id] = rec
                 return rec.summary()
             except (Exception, asyncio.CancelledError):
@@ -252,6 +262,53 @@ class TransferStore:
             if not rec or (direction and rec.direction != direction) or rec.state != 'ready':
                 raise ValueError('File not available')
             return rec
+
+    def _inspection_record_locked(self, ident: str) -> Record:
+        self._purge()
+        rec = self.records.get(ident)
+        if (not self.accepting or not rec or rec.direction != "upload"
+                or rec.state != "ready" or not rec.owner_staged
+                or not rec.sha256 or not 0 < rec.size <= MAX_INSPECTION_BYTES):
+            raise ValueError("Owner-staged image unavailable or exceeds 8 MiB")
+        return rec
+
+    async def approve_inspection(self, ident: str, epoch: int, allow: bool) -> dict:
+        """Called only by the authenticated owner viewer under the handoff lock."""
+        async with self.lock:
+            rec = self._inspection_record_locked(ident)
+            rec.inspection_until = time.monotonic() + INSPECTION_TTL if allow else 0.0
+            rec.inspection_epoch = epoch if allow else -1
+            return {"approved": allow, "valid_seconds": INSPECTION_TTL if allow else 0}
+
+    async def revoke_inspections(self) -> None:
+        async with self.lock:
+            for rec in self.records.values():
+                rec.inspection_until = 0.0
+                rec.inspection_epoch = -1
+
+    async def take_inspection(self, ident: str, epoch: int) -> tuple[bytes, str]:
+        """Consume one explicit approval before reading an immutable staged record."""
+        async with self.lock:
+            rec = self._inspection_record_locked(ident)
+            if rec.inspection_epoch != epoch or time.monotonic() >= rec.inspection_until:
+                raise PermissionError("Fresh owner approval required for this upload")
+            rec.inspection_until = 0.0
+            rec.inspection_epoch = -1
+            fd = os.open(rec.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size != rec.size:
+                    raise ValueError("Staged file changed")
+                data = stream.read(MAX_INSPECTION_BYTES + 1)
+            if len(data) != rec.size or hashlib.sha256(data).hexdigest() != rec.sha256:
+                raise ValueError("Staged file integrity check failed")
+            return data, rec.sha256
+
+    async def confirm_inspection_record(self, ident: str, digest: str) -> None:
+        async with self.lock:
+            rec = self._inspection_record_locked(ident)
+            if rec.sha256 != digest:
+                raise ValueError("Staged file changed")
 
     async def read_chunk(self, ident: str, offset: int = 0, compress: bool = False) -> dict[str, Any]:
         rec = await self.get(ident, direction='download')
