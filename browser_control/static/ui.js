@@ -383,7 +383,7 @@ function fileRow(file) {
     const progress=document.createElement('progress');
     progress.setAttribute('aria-label',file.direction==='download'?'Download in progress; total unknown':'Upload staged so far');
     // No invented percentage for browser downloads with unknown total.
-    if (file.direction==='upload') {progress.max=16*1024*1024;progress.value=size;}
+    if (file.direction==='upload') {progress.max=64*1024*1024;progress.value=size;}
     li.appendChild(progress);
   }
   if (file.state === 'ready' && /^[0-9a-f]{32}$/.test(file.id)) {
@@ -401,29 +401,7 @@ function fileRow(file) {
       attach.textContent = 'Attach to page';
       attach.addEventListener('click', () => execute('attach_file', {file_id:file.id, selector:$('fileSelector').value}));
       actions.appendChild(attach);
-      if (file.inspection_available === true && !privacyActive && !manualOwned) {
-        for (const allow of [true, false]) {
-          const button = document.createElement('button');
-          button.type = 'button';
-          button.textContent = allow ? 'Allow AI image preview once' : 'Revoke image preview';
-          button.addEventListener('click', async () => {
-            if (privacyActive || manualOwned || document.hidden) return;
-            if (allow && !confirm('Allow the AI to receive one bounded image preview of this file within two minutes?')) return;
-            const epoch = viewerEpoch;
-            button.disabled = true;
-            try {
-              await api('/api/files/' + file.id + '/inspection', {
-                method:'POST', headers:{'Content-Type':'application/json','X-STARS-BROWSER-UI':'1'},
-                body:JSON.stringify({allow})
-              });
-              if (epoch === viewerEpoch) showStatus(allow ? 'Image preview approved once for 2 minutes' : 'Image preview approval revoked');
-            } catch (err) {
-              if (epoch === viewerEpoch) showStatus('File inspection: ' + err.message);
-            } finally { button.disabled = false; }
-          });
-          actions.appendChild(button);
-        }
-      }
+
     }
     const remove = document.createElement('button');
     remove.type = 'button';
@@ -464,7 +442,7 @@ $('refreshFiles').addEventListener('click', listFiles);
 $('stageFile').addEventListener('click', async () => {
   const file = $('uploadFile').files[0];
   if (!file) { showStatus('Choose a file first'); return; }
-  if (file.size > 16 * 1024 * 1024) { showStatus('File must be 16 MiB or smaller'); return; }
+  if (file.size > 64 * 1024 * 1024) { showStatus('File must be 64 MiB or smaller'); return; }
   const form = new FormData(); form.append('file', file, file.name);
   try {
     await api('/api/files/upload', {method:'POST',headers:{'X-STARS-BROWSER-UI':'1'},body:form});
