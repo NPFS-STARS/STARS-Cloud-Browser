@@ -84,3 +84,5 @@ webauthn==2.7.0 --hash=sha256:2ecfee7959b09ebeaaffee9f8982ecdbbdc369a11766d20d4b
 # STARS minimal local wheel, provenance security/pillow-minimal-build.json
 # pillow-13.0.0-cp312-cp312-linux_x86_64.whl (three matching clean builds)
 Pillow==13.0.0 --hash=sha256:88f1ccce2d3999e2a037dbf8d9bcf54143e24953a299b31bdefc45ba65910702
+# pip-26.3.1-py3-none-any.whl; replaces advisory-affected base pip
+pip==26.3.1 --hash=sha256:5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb
