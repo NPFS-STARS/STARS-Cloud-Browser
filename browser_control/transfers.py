@@ -294,12 +294,16 @@ class TransferStore:
                 raise PermissionError("Fresh owner approval required for this upload")
             rec.inspection_until = 0.0
             rec.inspection_epoch = -1
-            fd = os.open(rec.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-            with os.fdopen(fd, "rb") as stream:
-                info = os.fstat(stream.fileno())
-                if not stat.S_ISREG(info.st_mode) or info.st_size != rec.size:
-                    raise ValueError("Staged file changed")
-                data = stream.read(MAX_INSPECTION_BYTES + 1)
+            try:
+                fd = os.open(rec.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                             | getattr(os, "O_NONBLOCK", 0))
+                with os.fdopen(fd, "rb") as stream:
+                    info = os.fstat(stream.fileno())
+                    if not stat.S_ISREG(info.st_mode) or info.st_size != rec.size:
+                        raise ValueError("Staged file changed")
+                    data = stream.read(MAX_INSPECTION_BYTES + 1)
+            except OSError:
+                raise ValueError("Staged file unavailable") from None
             if len(data) != rec.size or hashlib.sha256(data).hexdigest() != rec.sha256:
                 raise ValueError("Staged file integrity check failed")
             return data, rec.sha256
