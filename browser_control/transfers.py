@@ -14,15 +14,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-MAX_FILE_BYTES = 16 * 1024 * 1024
+MAX_FILE_BYTES = 64 * 1024 * 1024
 MAX_TOTAL_BYTES = 64 * 1024 * 1024
 MAX_FILES = 12
 MAX_MCP_BYTES = 256 * 1024
 FILE_TTL = 30 * 60
 CHUNK = 256 * 1024
 DOWNLOAD_TIMEOUT = 180
-MAX_INSPECTION_BYTES = 8 * 1024 * 1024
-INSPECTION_TTL = 120
+MAX_INSPECTION_BYTES = MAX_FILE_BYTES
 
 
 def safe_name(name: str) -> str:
@@ -43,15 +42,12 @@ class Record:
     state: str = 'ready'
     error: str = ''
     sha256: str | None = None
-    owner_staged: bool = False
-    inspection_until: float = 0.0
-    inspection_epoch: int = -1
 
     def summary(self) -> dict[str, Any]:
         return {"id": self.id, "name": self.name, "size": self.size,
                 "direction": self.direction, "state": self.state,
                 "created": int(self.created), "error": self.error,
-                "sha256": self.sha256, "owner_staged": self.owner_staged}
+                "sha256": self.sha256}
 
 
 class TransferStore:
@@ -90,7 +86,7 @@ class TransferStore:
 
     def _reserve(self, size: int) -> None:
         if size > MAX_FILE_BYTES:
-            raise ValueError('File exceeds 16 MiB limit')
+            raise ValueError('File exceeds 64 MiB limit')
         if sum(r.size for r in self.records.values()) + size > MAX_TOTAL_BYTES:
             raise ValueError('Transfer staging storage limit exceeded')
 
@@ -110,7 +106,6 @@ class TransferStore:
                         digest.update(chunk)
                 rec.size = size
                 rec.sha256 = digest.hexdigest()
-                rec.owner_staged = True
                 self.records[rec.id] = rec
                 return rec.summary()
             except (Exception, asyncio.CancelledError):
@@ -136,6 +131,7 @@ class TransferStore:
                     os.chmod(rec.path, 0o600)
                     dest.write(raw)
                 rec.size = len(raw)
+                rec.sha256 = hashlib.sha256(raw).hexdigest()
                 self.records[rec.id] = rec
                 return rec.summary()
             except Exception:
@@ -181,7 +177,7 @@ class TransferStore:
                         raise ValueError('Upload offset mismatch: resend does not match committed bytes')
                 return rec.summary()
             if rec.size + len(raw) > MAX_FILE_BYTES:
-                raise ValueError('File exceeds 16 MiB limit')
+                raise ValueError('File exceeds 64 MiB limit')
             # Existing rec.size is already counted in stored totals.
             self._reserve(len(raw))
             with rec.path.open('ab') as dest:
@@ -263,37 +259,19 @@ class TransferStore:
                 raise ValueError('File not available')
             return rec
 
-    def _inspection_record_locked(self, ident: str) -> Record:
+    def _staged_record_locked(self, ident: str) -> Record:
         self._purge()
         rec = self.records.get(ident)
-        if (not self.accepting or not rec or rec.direction != "upload"
-                or rec.state != "ready" or not rec.owner_staged
-                or not rec.sha256 or not 0 < rec.size <= MAX_INSPECTION_BYTES):
-            raise ValueError("Owner-staged image unavailable or exceeds 8 MiB")
+        if not self.accepting or not rec or rec.state != "ready":
+            raise ValueError("Staged file unavailable")
         return rec
 
-    async def approve_inspection(self, ident: str, epoch: int, allow: bool) -> dict:
-        """Called only by the authenticated owner viewer under the handoff lock."""
+    async def inspect_bytes(self, ident: str) -> tuple[bytes, str]:
+        """Read a ready staged record under existing service authorization."""
         async with self.lock:
-            rec = self._inspection_record_locked(ident)
-            rec.inspection_until = time.monotonic() + INSPECTION_TTL if allow else 0.0
-            rec.inspection_epoch = epoch if allow else -1
-            return {"approved": allow, "valid_seconds": INSPECTION_TTL if allow else 0}
-
-    async def revoke_inspections(self) -> None:
-        async with self.lock:
-            for rec in self.records.values():
-                rec.inspection_until = 0.0
-                rec.inspection_epoch = -1
-
-    async def take_inspection(self, ident: str, epoch: int) -> tuple[bytes, str]:
-        """Consume one explicit approval before reading an immutable staged record."""
-        async with self.lock:
-            rec = self._inspection_record_locked(ident)
-            if rec.inspection_epoch != epoch or time.monotonic() >= rec.inspection_until:
-                raise PermissionError("Fresh owner approval required for this upload")
-            rec.inspection_until = 0.0
-            rec.inspection_epoch = -1
+            rec = self._staged_record_locked(ident)
+            if not rec.sha256 or not 0 < rec.size <= MAX_INSPECTION_BYTES:
+                raise ValueError("Image unavailable or exceeds staging limit")
             try:
                 fd = os.open(rec.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
                              | getattr(os, "O_NONBLOCK", 0))
@@ -310,12 +288,12 @@ class TransferStore:
 
     async def confirm_inspection_record(self, ident: str, digest: str) -> None:
         async with self.lock:
-            rec = self._inspection_record_locked(ident)
+            rec = self._staged_record_locked(ident)
             if rec.sha256 != digest:
                 raise ValueError("Staged file changed")
 
-    async def read_chunk(self, ident: str, offset: int = 0, compress: bool = False) -> dict[str, Any]:
-        rec = await self.get(ident, direction='download')
+    async def read_chunk(self, ident: str, offset: int = 0, compress: bool = False, *, staged: bool = False) -> dict[str, Any]:
+        rec = await self.get(ident, direction=None if staged else 'download')
         if not isinstance(offset, int) or offset < 0 or offset > rec.size:
             raise ValueError('Invalid offset')
         with rec.path.open('rb') as f:
