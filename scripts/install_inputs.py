@@ -19,6 +19,8 @@ PLAN = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\.json"
 BASE_KEYS = {"schema", "mode", "version", "revision", "image_id", "artifact",
              "checkpoint", "stage_plan", "activation_plan", "review_plan"}
 FRESH_KEYS = {"host_os", "host_image", "host_image_sha256"}
+FRESH_OPTIONAL = {"allowed_host"}
+HOSTNAME = r"(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*"
 BUNDLE_KEYS = {"bundle_dir", "run", "sums_sha256"}
 
 
@@ -37,7 +39,8 @@ def validate(p):
     require(p.get("mode") in ("absent", "healthy", "stopped"), "Invalid baseline")
     require(p.get("artifact") in ("local", "bundle"), "Invalid artifact source")
     keys = BASE_KEYS | (FRESH_KEYS if p["mode"] == "absent" else set()) | (BUNDLE_KEYS if p["artifact"] == "bundle" else set())
-    require(set(p) == keys, "Missing or unexpected input fields; no secrets or approval fields accepted")
+    optional = FRESH_OPTIONAL if p["mode"] == "absent" else set()
+    require(keys <= set(p) <= keys | optional, "Missing or unexpected input fields; no secrets or approval fields accepted")
     require(match(VERSION, p["version"]), "Invalid version")
     require(match(r"[0-9a-f]{40}", p["revision"]), "Exact source commit required")
     require(match("sha256:" + HEX, p["image_id"]), "Exact image ID required")
@@ -53,6 +56,7 @@ def validate(p):
         require(p["host_os"] == OS_BASELINE and p["host_image"] == OS_IMAGE,
                 "Different host image requires separate review")
         require(match(HEX, p["host_image_sha256"]), "Independently verified OS-image checksum required")
+        require(match(HOSTNAME, p.get("allowed_host","localhost")), "Invalid exact DNS hostname")
     if p["artifact"] == "bundle":
         path = p["bundle_dir"]
         require(isinstance(path, str) and Path(path).is_absolute()
@@ -84,7 +88,8 @@ def questionnaire():
     if mode == "absent":
         print("Host baseline:", OS_BASELINE, "—", OS_IMAGE)
         p.update(host_os=OS_BASELINE,host_image=OS_IMAGE,
-                 host_image_sha256=ask("Independently verified OS-image SHA-256",check=lambda x:match(HEX,x)))
+                 host_image_sha256=ask("Independently verified OS-image SHA-256",check=lambda x:match(HEX,x)),
+                 allowed_host=ask("Exact browser DNS hostname (local draft)", "localhost",lambda x:match(HOSTNAME,x)))
     if p["artifact"]=="bundle":
         p.update(bundle_dir=ask("Absolute bundle directory",check=lambda x:Path(x).is_absolute() and all(ord(c)>=32 for c in x)),
                  run=ask("Qualification run ID",check=lambda x:match(r"[1-9][0-9]*",x)),
@@ -140,6 +145,9 @@ def phases(p):
     common={"readiness":cmd("install_readiness.py"),"preflight":cmd("install_preflight.py",*pre)}
     if p["mode"]=="absent":
         common["host-packages"]=cmd("install_host.py","packages")
+        common["host-provision"]=cmd("install_provision.py")
+        common["fresh-config"]=cmd("install_fresh_config.py","--version",p["version"],"--image-id",p["image_id"],
+                                   "--hostname",p.get("allowed_host","localhost"),"--output","/root/stars-install-"+p["version"])
     if p["mode"]=="healthy":
         common.update(prepare=cmd("install_steps.py","healthy-prepare",*ids),
                       review=cmd("install_steps.py","healthy-review","--plan",plan),
@@ -161,12 +169,27 @@ def main():
     a=sub.add_parser("new");a.add_argument("--output",type=Path,required=True)
     b=sub.add_parser("show");b.add_argument("--inputs",type=Path,required=True)
     b.add_argument("--phase",required=True)
+    c=sub.add_parser("prepare-local");c.add_argument("--inputs",type=Path,required=True)
     args=parser.parse_args()
     try:
         if args.action=="new":
             p=questionnaire()
             save(args.output,p)
             print("Private inputs saved; no credentials, installation or approvals generated.")
+        elif args.action=="prepare-local":
+            import subprocess
+            p=load(args.inputs)
+            require(os.geteuid()==0 and p["mode"]=="absent","Use root-owned absent-baseline inputs only")
+            require(not os.path.lexists("/opt/stars-cloud-browser"),"Existing installation; stop")
+            choices=phases(p)
+            # Only the two local preparation stages; never dispatch browser or release stages.
+            for phase in ("host-provision","fresh-config"):
+                argv=choices[phase]
+                script=Path(__file__).resolve().parent/Path(argv[2]).name
+                result=subprocess.run([sys.executable,"-E","-s",str(script),*argv[3:]],check=False)
+                if result.returncode:
+                    return 2
+            print("STOP: review private configuration draft and independent recovery. No service activated.")
         else:
             p=load(args.inputs); choices=phases(p)
             require(args.phase in choices,"Phase unavailable for this baseline")
