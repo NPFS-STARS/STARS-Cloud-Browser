@@ -83,6 +83,31 @@ class Readiness(TestCase):
             steps.commands(steps.parser().parse_args(common + ["--baseline", "absent"]))
         self.assertIn("--legacy-passkey-volume", steps.commands(steps.parser().parse_args(common + ["--baseline", "stopped"]))[0])
 
+    def local_image(self):
+        return {"Id": "sha256:" + "a"*64, "RepoTags": ["stars-cloud-browser:0.9.1-rc1-local"],
+                "Config": {"User": "10001:10001", "Labels": {"org.opencontainers.image.revision": "b"*40}}}
+
+    def test_local_image_no_approval(self):
+        info = self.local_image()
+        result = pre.local_image_report(info, "0.9.1-rc1", "b"*40, info["Id"])
+        self.assertFalse(result["release_eligible"])
+        self.assertEqual(result["runtime_acceptance"], "NOT_TESTED")
+
+    def test_local_image_wrong_identity_stops(self):
+        info = self.local_image()
+        with self.assertRaises(ValueError):
+            pre.local_image_report(info, "0.9.1-rc1", "c"*40, info["Id"])
+        with self.assertRaises(ValueError):
+            pre.local_image_report(info, "0.9.1-rc1", "b"*40, "sha256:"+"c"*64)
+
+    def test_local_image_wrong_tag_or_privilege_stops(self):
+        info = self.local_image()
+        with self.assertRaises(ValueError):
+            pre.local_image_report(info, "0.9.1-rc2", "b"*40, info["Id"])
+        info["Config"]["User"] = "0"
+        with self.assertRaises(ValueError):
+            pre.local_image_report(info, "0.9.1-rc1", "b"*40, info["Id"])
+
 
 if __name__ == "__main__":
     main()

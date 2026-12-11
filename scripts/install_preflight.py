@@ -89,23 +89,62 @@ def check_host():
     return result
 
 
+def local_image_report(info, version, revision, image):
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-rc[1-9][0-9]*)?", version):
+        raise ValueError("Invalid reviewed version")
+    if not re.fullmatch(r"[0-9a-f]{40}", revision) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+        raise ValueError("Exact reviewed revision and image ID required")
+    cfg = info.get("Config") or {}
+    if (info.get("Id") != image or (cfg.get("Labels") or {}).get("org.opencontainers.image.revision") != revision
+            or cfg.get("User") != "10001:10001" or cfg.get("Volumes")):
+        raise ValueError("Local candidate identity or metadata differs")
+    tag = "stars-cloud-browser:" + version + "-local"
+    if tag not in (info.get("RepoTags") or []):
+        raise ValueError("Reviewed tag does not identify this local image")
+    return {"local_image_identity": "PASS", "image_id": image, "revision": revision, "tag": tag,
+            "artifact_origin": "INDEPENDENT_REVIEW_REQUIRED", "runtime_acceptance": "NOT_TESTED",
+            "release_eligible": False}
+
+
+def verify_local(version, revision, image):
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-rc[1-9][0-9]*)?", version):
+        raise ValueError("Invalid reviewed version")
+    tag = "stars-cloud-browser:" + version + "-local"
+    # Read only the local image, never pull or retag.
+    rows = json.loads(subprocess.check_output(DOCKER + ["image", "inspect", tag],
+                                              env=ENV, text=True, timeout=15))
+    if not isinstance(rows, list) or len(rows) != 1:
+        raise ValueError("Local image identity unavailable")
+    return local_image_report(rows[0], version, revision, image)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("directory", type=Path)
+    p.add_argument("directory", type=Path, nargs="?")
+    p.add_argument("--local-only", action="store_true", help="Check an already imported independently reviewed image; never pull")
     p.add_argument("--version", required=True)
     p.add_argument("--revision", required=True)
-    p.add_argument("--run", required=True)
+    p.add_argument("--run")
     p.add_argument("--image-id", required=True)
-    p.add_argument("--sums-sha256", required=True,
+    p.add_argument("--sums-sha256",
                    help="Digest of checksum list obtained independently of the downloaded bundle")
     args = p.parse_args()
+    if args.local_only:
+        if args.directory is not None or args.run is not None or args.sums_sha256 is not None:
+            p.error("Local-only mode does not take archive inputs")
+    elif args.directory is None or args.run is None or args.sums_sha256 is None:
+        p.error("Bundle mode requires directory, run and independently reviewed sums digest")
     try:
         # Cheap prerequisites before large archive reads.
         check_host()
-        result = verify_bundle(args.directory, args.version, args.revision,
-                               args.run, args.image_id, args.sums_sha256)
+        if args.local_only:
+            result = verify_local(args.version, args.revision, args.image_id)
+            print("STOP 1: reuse only after independent artifact-origin review; continue with exact-image acceptance.")
+        else:
+            result = verify_bundle(args.directory, args.version, args.revision,
+                                   args.run, args.image_id, args.sums_sha256)
+            print("STOP 1: verify artifact origin and tag ownership before separately authorized import.")
         print(json.dumps(result, sort_keys=True))
-        print("STOP 1: verify artifact origin and tag ownership before separately authorized import.")
         print("No images imported, services changed, or release approvals created.")
     except (OSError, ValueError, subprocess.SubprocessError):
         p.exit(2, "STOP: bundle or host preflight failed; inspect reviewed evidence before continuing.\n")

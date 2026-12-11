@@ -4,7 +4,7 @@ This is the next-version operator interface, not approval to modify the running 
 
 ## Stop 0 — host preparation (operator-owned)
 
-Start from a supported Linux Docker/Compose installation, with AppArmor and seccomp, independently reviewed host-specific firewall/Compose/guard, separate recovery access, root-protected configuration, approvals and checkpoints. The scripts do not install OS packages, edit firewall/SSH/Tailnet policies, generate credentials, enable schedulers, or install the helper files on a live host. Follow INSTALLATION_PREFLIGHT.md and SETUP_AND_SECURITY.md for that separately reviewed provision. A fresh host and a stopped upgrade use the existing absent/stopped protected path; do not infer absence from a failing Docker query. A host with an unresolved journal must stop and follow reviewed recovery.
+Begin with [the empty-host and upgrade reconciliation](INSTALL_FROM_EMPTY_OR_UPGRADE.md) and the read-only `sudo python3 scripts/install_readiness.py` inventory. Then start from a supported Linux Docker/Compose installation, with AppArmor and seccomp, independently reviewed host-specific firewall/Compose/guard, separate recovery access, root-protected configuration, approvals and checkpoints. The scripts do not install OS packages, edit firewall/SSH/Tailnet policies, generate credentials, enable schedulers, or install the helper files on a live host. Follow INSTALLATION_PREFLIGHT.md and SETUP_AND_SECURITY.md for that separately reviewed provision. A fresh host and a stopped upgrade use the existing absent/stopped protected path; do not infer absence from a failing Docker query. A host with an unresolved journal must stop and follow reviewed recovery.
 
 ## Stop 1 — verify an offline release bundle, then separate import
 
@@ -12,7 +12,13 @@ Start from a supported Linux Docker/Compose installation, with AppArmor and secc
 sudo python3 scripts/install_preflight.py /path/to/verified-bundle --version VERSION --revision SOURCE_COMMIT --run RUN_ID --image-id EXACT_IMAGE_ID --sums-sha256 REVIEWED_SHA256SUMS_DIGEST
 ```
 
-The checksum-list digest must be obtained independently from the trusted release evidence, not calculated from an untrusted download and then treated as approval. The existing bundle checker verifies exact payload coverage and inner identities. Host preflight requires the local Unix socket, Linux, at least 6 GiB free on the root filesystem and advertised AppArmor/seccomp. This conservative disk check does not establish capacity on a different Docker storage mount: independently check Docker root, archive expansion and RAM/CPU before import. Keep the verified bundle protected from modification and recheck its hashes immediately before any authorized import. Confirm artifact origin and tag ownership; do not replace existing tags or import an unreviewed archive. Import is deliberately a separate operator action under the existing offline release procedure. Verify the exact image ID and source label after import. No service starts at this step. The historic bundle verifier still has pinned direct dependency checks; revise those with evidence when the next release changes them.
+The checksum-list digest must be obtained independently from the trusted release evidence, not calculated from an untrusted download and then treated as approval. The existing bundle checker verifies exact payload coverage and inner identities. Host preflight requires the local Unix socket, Linux, at least 6 GiB free on both root and actual Docker data filesystems, Compose, advertised AppArmor/seccomp, and reviewed RAM/CPU screening. These floors do not prove sufficient capacity for archive expansion or concurrent workloads. A one-CPU host requires the separately reviewed recovery portability path. Keep the verified bundle protected from modification and recheck its hashes immediately before any authorized import. Confirm artifact origin and tag ownership; do not replace existing tags or import an unreviewed archive. Import is deliberately a separate operator action under the existing offline release procedure. Verify the exact image ID and source label after import. No service starts at this step. For an already imported, independently reviewed image, use:
+
+```sh
+sudo python3 scripts/install_preflight.py --local-only --version VERSION --revision SOURCE_COMMIT --image-id EXACT_IMAGE_ID
+```
+
+This avoids rereading a large archive or redownloading a matching artifact; it checks local identity, tag, revision and image metadata, not origin, full runtime or approval. The historic bundle verifier still has pinned direct dependency checks; revise those with evidence when the next release changes them.
 
 ## Path A — existing healthy installation
 
@@ -42,13 +48,13 @@ This delegates the exact-image confirmation, durable journal, configuration and 
 sudo python3 scripts/install_steps.py offline-draft --baseline absent --tag stars-cloud-browser:VERSION-local --image-id EXACT_IMAGE_ID --checkpoint-id REVIEWED_CHECKPOINT --plan /opt/stars-cloud-browser/security/release-approvals/stage.json
 ```
 
-Use stopped instead of absent for an existing intentionally stopped service. The protected offline helper checks the actual baseline; residual volumes/networks must be reviewed. Historical narrow migration switches remain available only through the original reviewed offline helper; the wrapper does not automatically apply them.
+Use stopped instead of absent for an existing intentionally stopped service. The protected offline helper checks the actual baseline; residual volumes/networks must be reviewed. The wrapper exposes the existing reviewed stopped-only migration switches (`--legacy-passkey-volume`, `--graphical-shared`, `--stop-grace-upgrade`, `--memory-upgrade`). Select only explicitly reviewed changes needed by this exact baseline. Do not repeat migrations.
 
 ```sh
 sudo python3 scripts/install_steps.py offline-prepare --plan /opt/stars-cloud-browser/security/release-approvals/stage.json
 ```
 
-STOP 3: independently review the observations, existing 11 gates, checkpoint, separate stage approval, and maintenance coordination. No automatic staging on successful tests.
+The offline accept mode includes its own protected preflight; do not repeat a redundant test invocation. STOP 3: independently review the observations, existing 11 gates, checkpoint, separate stage approval, and maintenance coordination. No automatic staging on successful tests.
 
 ```sh
 sudo python3 scripts/install_steps.py offline-stage --plan /opt/stars-cloud-browser/security/release-approvals/stage.json
@@ -88,4 +94,4 @@ Do not retry, force start, overwrite a plan, delete a profile or clear the journ
 
 ## Qualification status
 
-Exact source blobs verified; 14 source tests passed in isolated temporary storage using mocks, including independent bundle identity, fail-fast execution, explicit baseline and plan selection, no automatic cutover, existing-plan refusal, failed-acceptance refusal and distinct closeout review. No host install, live candidate activation, independent recovery, or production acceptance executed. The next-version full runtime probe must be reconciled with PR #49's new tool inventory before candidate acceptance; a probe failure must not be waived. The wrapper is intentionally not a turnkey clean-OS bootstrap or credential installer.
+Exact source blobs verified; 31 source tests passed in isolated temporary storage using mocks, including independent bundle identity, fail-fast execution, explicit baseline and plan selection, no automatic cutover, existing-plan refusal, failed-acceptance refusal and distinct closeout review. No host install, live candidate activation, independent recovery, or production acceptance executed. The next-version full runtime probe must be reconciled with PR #49's new tool inventory before candidate acceptance; a probe failure must not be waived. The wrapper is intentionally not a turnkey clean-OS bootstrap or credential installer.
