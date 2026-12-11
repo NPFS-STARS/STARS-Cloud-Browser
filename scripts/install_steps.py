@@ -41,11 +41,16 @@ def commands(a):
         ids = identity(a.tag, a.image_id)
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", a.checkpoint_id):
             raise ValueError("Invalid reviewed checkpoint identity")
+        switches = [flag for flag in ("legacy-passkey-volume", "graphical-shared", "stop-grace-upgrade", "memory-upgrade")
+                    if getattr(a, flag.replace("-", "_"), False)]
+        if switches and a.baseline != "stopped":
+            raise ValueError("Explicit legacy migrations require stopped baseline")
         return [helper("offline_release.py", "draft", "--baseline", a.baseline,
-                       *ids, "--checkpoint-id", a.checkpoint_id, "--plan", plan_path(a.plan))]
+                       *ids, "--checkpoint-id", a.checkpoint_id, "--plan", plan_path(a.plan),
+                       *["--" + flag for flag in switches])]
     if a.step == "offline-prepare":
-        return [helper("offline_release.py", mode, "--plan", plan_path(a.plan))
-                for mode in ("test", "accept")]
+        # accept itself re-runs the protected preflight; avoid duplicate test call.
+        return [helper("offline_release.py", "accept", "--plan", plan_path(a.plan))]
     if a.step == "healthy-review":
         return [helper("release_guard.py", "status", "--plan", plan_path(a.plan))]
     if a.step == "healthy-cutover":
@@ -98,6 +103,8 @@ def parser():
     d.add_argument("--baseline", choices=("absent", "stopped"), required=True)
     d.add_argument("--checkpoint-id", required=True)
     d.add_argument("--plan", required=True)
+    for flag in ("legacy-passkey-volume", "graphical-shared", "stop-grace-upgrade", "memory-upgrade"):
+        d.add_argument("--" + flag, action="store_true")
     for name in ("offline-prepare", "healthy-review", "healthy-cutover",
                  "offline-stage", "offline-activate", "observe-running", "finalize-running"):
         q = sub.add_parser(name)
