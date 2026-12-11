@@ -60,7 +60,14 @@ def plan(query=host.query, inventory=host.inventory):
     return record,hashlib.sha256(raw).hexdigest()
 
 
-def apply(reviewed, replan=plan, run=subprocess.run, inventory=host.inventory):
+def verify_closure(changes, query=host.query):
+    for name, expected in changes.items():
+        p=query(["dpkg-query","-W","-f="+chr(36)+"{Status}\t"+chr(36)+"{Version}",name])
+        need(p.returncode==0 and host.installed_version(p.stdout)==expected,
+             "Installed dependency version differs")
+
+
+def apply(reviewed, replan=plan, run=subprocess.run, inventory=host.inventory, verify=verify_closure):
     need(replan()==reviewed, "Package inventory or simulation changed; review again")
     record,digest=reviewed
     result=run(record["argv"],env=host.ENV,check=False)
@@ -68,6 +75,7 @@ def apply(reviewed, replan=plan, run=subprocess.run, inventory=host.inventory):
     present,missing,unavailable,attention=inventory()
     need(not missing and not unavailable and not attention, "Prerequisites incomplete after APT")
     need(all(present.get(k)==v for k,v in record["missing"].items()),"Installed direct version differs")
+    verify(record["changes"])
     return present
 
 
@@ -83,13 +91,18 @@ def main():
             print("Prerequisites already installed; no package changes.")
             return 0
         record,digest=reviewed
+        # Avoid replacing a separately installed Docker distribution.
+        import shutil
+        if "docker.io" in record["missing"]:
+            need(shutil.which("docker", path=host.ENV["PATH"]) is None,
+                 "Existing Docker executable requires separate review")
         print(json.dumps(record,indent=2,sort_keys=True))
         print("Review package sources, dependency closure, free space and service effects; use dedicated fresh host only.")
         print("Plan SHA256:",digest)
         need(input("Enter exact plan SHA256 to authorize package installation: ").strip()==digest,
              "Package plan not approved")
         apply(reviewed)
-        print("Direct package versions verified. STOP: independent host and configuration review remains.")
+        print("Installed direct and newly resolved dependency versions verified. STOP: independent host and configuration review remains.")
         return 0
     except (ValueError,OSError,EOFError,KeyboardInterrupt,subprocess.SubprocessError) as exc:
         print("STOP: package preparation blocked or incomplete; inspect state before retry.",file=sys.stderr)

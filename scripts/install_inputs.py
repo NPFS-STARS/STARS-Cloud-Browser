@@ -163,6 +163,24 @@ def phases(p):
     return common
 
 
+def prepare_local(p, runner=None):
+    import subprocess
+    if runner is None:
+        runner=subprocess.run
+    validate(p)
+    require(os.geteuid()==0 and p["mode"]=="absent","Use root-owned absent-baseline inputs only")
+    require(not os.path.lexists("/opt/stars-cloud-browser"),"Existing installation; stop")
+    choices=phases(p)
+    require(not os.path.lexists(choices["fresh-config"][-1]),"Existing configuration draft; review before retry")
+    for phase in ("host-provision","fresh-config"):
+        argv=choices[phase]
+        script=Path(__file__).resolve().parent/Path(argv[2]).name
+        result=runner([sys.executable,"-E","-s",str(script),*argv[3:]],check=False)
+        if result.returncode:
+            return 2
+    return 0
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="action",required=True)
@@ -177,18 +195,8 @@ def main():
             save(args.output,p)
             print("Private inputs saved; no credentials, installation or approvals generated.")
         elif args.action=="prepare-local":
-            import subprocess
-            p=load(args.inputs)
-            require(os.geteuid()==0 and p["mode"]=="absent","Use root-owned absent-baseline inputs only")
-            require(not os.path.lexists("/opt/stars-cloud-browser"),"Existing installation; stop")
-            choices=phases(p)
-            # Only the two local preparation stages; never dispatch browser or release stages.
-            for phase in ("host-provision","fresh-config"):
-                argv=choices[phase]
-                script=Path(__file__).resolve().parent/Path(argv[2]).name
-                result=subprocess.run([sys.executable,"-E","-s",str(script),*argv[3:]],check=False)
-                if result.returncode:
-                    return 2
+            if prepare_local(load(args.inputs)):
+                return 2
             print("STOP: review private configuration draft and independent recovery. No service activated.")
         else:
             p=load(args.inputs); choices=phases(p)
