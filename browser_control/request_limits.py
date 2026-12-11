@@ -19,6 +19,7 @@ class BoundedRequestBody:
     def __init__(self, app):
         self.app = app
         self.active = 0
+        self.upload_active = False
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope.get("method") not in {"POST", "PUT", "PATCH", "DELETE"}:
@@ -41,10 +42,12 @@ class BoundedRequestBody:
             if int(value) > limit:
                 return await reject(status, "Request body too large")
 
-        if self.active >= MAX_BODY_REQUESTS:
+        if self.active >= MAX_BODY_REQUESTS or (upload and self.upload_active):
             return await reject(503, "Request capacity reached")
 
         self.active += 1
+        if upload:
+            self.upload_active = True
         try:
             body = bytearray()
             try:
@@ -78,3 +81,5 @@ class BoundedRequestBody:
             return await self.app(scope, replay, send)
         finally:
             self.active -= 1
+            if upload:
+                self.upload_active = False

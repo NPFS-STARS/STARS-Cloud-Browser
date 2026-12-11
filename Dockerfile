@@ -20,7 +20,7 @@ RUN apt-get update \
     && apt-get upgrade -y --no-remove --no-install-recommends \
     && apt-get install -y --no-remove --no-install-recommends \
        chromium ca-certificates fonts-liberation xvfb xauth dbus-x11 \
-       libzstd1 libpam-modules libpam-modules-bin libpam-runtime libpam0g zlib1g \
+       libzstd1 libpam-modules libpam-modules-bin libpam-runtime libpam0g zlib1g libjpeg62-turbo \
        libssl3t64 openssl openssl-provider-legacy login.defs passwd \
     && dpkg-query -W > /tmp/stars-build/debian-inventory.txt \
     && python /tmp/stars-build/check_debian_security_floors.py \
@@ -59,11 +59,21 @@ RUN case "$STARS_INSTALL_CHROME" in \
 
 WORKDIR /app
 COPY requirements.txt requirements.lock requirements.wheels-linux-amd64-cp312.lock /app/
+# Fail closed: a reviewed, locally staged wheel is mandatory; never substitute the upstream binary.
+COPY wheelhouse/pillow-13.0.0-cp312-cp312-linux_x86_64.whl /tmp/stars-wheelhouse/
+COPY scripts/check_pillow_runtime.py /tmp/stars-wheelhouse/
 RUN test "$(dpkg --print-architecture)" = amd64 \
     && python -c 'import sys; assert sys.version_info[:2] == (3, 12)' \
+    # Resolve the reviewed local wheel separately: pip otherwise prefers a manylinux candidate. \
+    && grep '^Pillow==' /app/requirements.wheels-linux-amd64-cp312.lock > /tmp/stars-wheelhouse/pillow.lock \
+    && test "$(wc -l < /tmp/stars-wheelhouse/pillow.lock)" = 1 \
+    && python -m pip install --no-index --no-deps --no-cache-dir --require-hashes --only-binary=:all: --no-compile \
+       --find-links /tmp/stars-wheelhouse -r /tmp/stars-wheelhouse/pillow.lock \
     && python -m pip install --no-cache-dir --require-hashes --only-binary=:all: --no-compile \
        -r /app/requirements.wheels-linux-amd64-cp312.lock \
-    && python -m pip check
+    && python -m pip check \
+    && python /tmp/stars-wheelhouse/check_pillow_runtime.py \
+    && rm -rf /tmp/stars-wheelhouse
 COPY --chown=browser:browser browser_control /app/browser_control
 
 USER 10001:10001

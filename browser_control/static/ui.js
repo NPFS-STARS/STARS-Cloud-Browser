@@ -383,7 +383,7 @@ function fileRow(file) {
     const progress=document.createElement('progress');
     progress.setAttribute('aria-label',file.direction==='download'?'Download in progress; total unknown':'Upload staged so far');
     // No invented percentage for browser downloads with unknown total.
-    if (file.direction==='upload') {progress.max=16*1024*1024;progress.value=size;}
+    if (file.direction==='upload') {progress.max=64*1024*1024;progress.value=size;}
     li.appendChild(progress);
   }
   if (file.state === 'ready' && /^[0-9a-f]{32}$/.test(file.id)) {
@@ -401,6 +401,7 @@ function fileRow(file) {
       attach.textContent = 'Attach to page';
       attach.addEventListener('click', () => execute('attach_file', {file_id:file.id, selector:$('fileSelector').value}));
       actions.appendChild(attach);
+
     }
     const remove = document.createElement('button');
     remove.type = 'button';
@@ -441,7 +442,7 @@ $('refreshFiles').addEventListener('click', listFiles);
 $('stageFile').addEventListener('click', async () => {
   const file = $('uploadFile').files[0];
   if (!file) { showStatus('Choose a file first'); return; }
-  if (file.size > 16 * 1024 * 1024) { showStatus('File must be 16 MiB or smaller'); return; }
+  if (file.size > 64 * 1024 * 1024) { showStatus('File must be 64 MiB or smaller'); return; }
   const form = new FormData(); form.append('file', file, file.name);
   try {
     await api('/api/files/upload', {method:'POST',headers:{'X-STARS-BROWSER-UI':'1'},body:form});

@@ -8,18 +8,20 @@ import hashlib
 import os
 import re
 import secrets
+import stat
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-MAX_FILE_BYTES = 16 * 1024 * 1024
+MAX_FILE_BYTES = 64 * 1024 * 1024
 MAX_TOTAL_BYTES = 64 * 1024 * 1024
 MAX_FILES = 12
 MAX_MCP_BYTES = 256 * 1024
 FILE_TTL = 30 * 60
 CHUNK = 256 * 1024
 DOWNLOAD_TIMEOUT = 180
+MAX_INSPECTION_BYTES = MAX_FILE_BYTES
 
 
 def safe_name(name: str) -> str:
@@ -84,7 +86,7 @@ class TransferStore:
 
     def _reserve(self, size: int) -> None:
         if size > MAX_FILE_BYTES:
-            raise ValueError('File exceeds 16 MiB limit')
+            raise ValueError('File exceeds 64 MiB limit')
         if sum(r.size for r in self.records.values()) + size > MAX_TOTAL_BYTES:
             raise ValueError('Transfer staging storage limit exceeded')
 
@@ -93,6 +95,7 @@ class TransferStore:
         async with self.lock:
             rec = self._new(file.filename or 'upload', 'upload')
             size = 0
+            digest = hashlib.sha256()
             try:
                 with rec.path.open('xb') as dest:
                     os.chmod(rec.path, 0o600)
@@ -100,7 +103,9 @@ class TransferStore:
                         size += len(chunk)
                         self._reserve(size)
                         dest.write(chunk)
+                        digest.update(chunk)
                 rec.size = size
+                rec.sha256 = digest.hexdigest()
                 self.records[rec.id] = rec
                 return rec.summary()
             except (Exception, asyncio.CancelledError):
@@ -126,6 +131,7 @@ class TransferStore:
                     os.chmod(rec.path, 0o600)
                     dest.write(raw)
                 rec.size = len(raw)
+                rec.sha256 = hashlib.sha256(raw).hexdigest()
                 self.records[rec.id] = rec
                 return rec.summary()
             except Exception:
@@ -171,7 +177,7 @@ class TransferStore:
                         raise ValueError('Upload offset mismatch: resend does not match committed bytes')
                 return rec.summary()
             if rec.size + len(raw) > MAX_FILE_BYTES:
-                raise ValueError('File exceeds 16 MiB limit')
+                raise ValueError('File exceeds 64 MiB limit')
             # Existing rec.size is already counted in stored totals.
             self._reserve(len(raw))
             with rec.path.open('ab') as dest:
@@ -253,8 +259,41 @@ class TransferStore:
                 raise ValueError('File not available')
             return rec
 
-    async def read_chunk(self, ident: str, offset: int = 0, compress: bool = False) -> dict[str, Any]:
-        rec = await self.get(ident, direction='download')
+    def _staged_record_locked(self, ident: str) -> Record:
+        self._purge()
+        rec = self.records.get(ident)
+        if not self.accepting or not rec or rec.state != "ready":
+            raise ValueError("Staged file unavailable")
+        return rec
+
+    async def inspect_bytes(self, ident: str) -> tuple[bytes, str]:
+        """Read a ready staged record under existing service authorization."""
+        async with self.lock:
+            rec = self._staged_record_locked(ident)
+            if not rec.sha256 or not 0 < rec.size <= MAX_INSPECTION_BYTES:
+                raise ValueError("Image unavailable or exceeds staging limit")
+            try:
+                fd = os.open(rec.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                             | getattr(os, "O_NONBLOCK", 0))
+                with os.fdopen(fd, "rb") as stream:
+                    info = os.fstat(stream.fileno())
+                    if not stat.S_ISREG(info.st_mode) or info.st_size != rec.size:
+                        raise ValueError("Staged file changed")
+                    data = stream.read(MAX_INSPECTION_BYTES + 1)
+            except OSError:
+                raise ValueError("Staged file unavailable") from None
+            if len(data) != rec.size or hashlib.sha256(data).hexdigest() != rec.sha256:
+                raise ValueError("Staged file integrity check failed")
+            return data, rec.sha256
+
+    async def confirm_inspection_record(self, ident: str, digest: str) -> None:
+        async with self.lock:
+            rec = self._staged_record_locked(ident)
+            if rec.sha256 != digest:
+                raise ValueError("Staged file changed")
+
+    async def read_chunk(self, ident: str, offset: int = 0, compress: bool = False, *, staged: bool = False) -> dict[str, Any]:
+        rec = await self.get(ident, direction=None if staged else 'download')
         if not isinstance(offset, int) or offset < 0 or offset > rec.size:
             raise ValueError('Invalid offset')
         with rec.path.open('rb') as f:
