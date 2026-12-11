@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Collect reviewed non-secret installer inputs once; render individual stage arguments."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import stat
+import sys
+
+APPROVALS = "/opt/stars-cloud-browser/security/release-approvals/"
+OS_BASELINE = "Ubuntu 26.04.1 LTS amd64 (resolute)"
+OS_IMAGE = "ubuntu-26.04-cloudimg-amd64-20261129.img"
+VERSION = r"[0-9]+\.[0-9]+\.[0-9]+(?:-rc[1-9][0-9]*)?"
+HEX = r"[0-9a-f]{64}"
+NAME = r"[A-Za-z0-9_-]{1,80}"
+PLAN = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\.json"
+BASE_KEYS = {"schema", "mode", "version", "revision", "image_id", "artifact",
+             "checkpoint", "stage_plan", "activation_plan", "review_plan"}
+FRESH_KEYS = {"host_os", "host_image", "host_image_sha256"}
+BUNDLE_KEYS = {"bundle_dir", "run", "sums_sha256"}
+
+
+def require(ok, msg):
+    if not ok:
+        raise ValueError(msg)
+
+
+def match(pattern, value):
+    return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+
+def validate(p):
+    require(isinstance(p, dict), "Expected an installer input object")
+    require(type(p.get("schema")) is int and p["schema"] == 1, "Unknown input schema")
+    require(p.get("mode") in ("absent", "healthy", "stopped"), "Invalid baseline")
+    require(p.get("artifact") in ("local", "bundle"), "Invalid artifact source")
+    keys = BASE_KEYS | (FRESH_KEYS if p["mode"] == "absent" else set()) | (BUNDLE_KEYS if p["artifact"] == "bundle" else set())
+    require(set(p) == keys, "Missing or unexpected input fields; no secrets or approval fields accepted")
+    require(match(VERSION, p["version"]), "Invalid version")
+    require(match(r"[0-9a-f]{40}", p["revision"]), "Exact source commit required")
+    require(match("sha256:" + HEX, p["image_id"]), "Exact image ID required")
+    require(match(NAME, p["checkpoint"]), "Invalid checkpoint ID")
+    plans = [p[k] for k in ("stage_plan", "activation_plan", "review_plan")]
+    require(all(match(PLAN, v) for v in plans), "Use simple protected plan filenames")
+    if p["mode"] == "healthy":
+        require(plans[0] == p["version"]+".json" and plans[0] == plans[1]
+                and plans[2] != plans[0], "Healthy path uses the version plan and a distinct closeout review")
+    else:
+        require(len(set(plans)) == 3, "Offline stage, activation and closeout records must be distinct")
+    if p["mode"] == "absent":
+        require(p["host_os"] == OS_BASELINE and p["host_image"] == OS_IMAGE,
+                "Different host image requires separate review")
+        require(match(HEX, p["host_image_sha256"]), "Independently verified OS-image checksum required")
+    if p["artifact"] == "bundle":
+        path = p["bundle_dir"]
+        require(isinstance(path, str) and Path(path).is_absolute()
+                and not any(ord(c) < 32 for c in path), "Absolute bundle directory required")
+        require(match(r"[1-9][0-9]*", p["run"]), "Exact qualification run required")
+        require(match(HEX, p["sums_sha256"]), "Independent checksum-list digest required")
+    return p
+
+
+def ask(label, default=None, check=lambda x: bool(x)):
+    while True:
+        value = input(label + (f" [{default}]" if default is not None else "") + ": ").strip()
+        if not value and default is not None:
+            value = default
+        if check(value):
+            return value
+        print("Invalid value; use the independently reviewed identity or allowed choice.")
+
+
+def questionnaire():
+    print("STARS Cloud Browser — non-secret setup inputs; no installation or approval is performed.")
+    mode = ask("Baseline (absent/healthy/stopped)", check=lambda x:x in ("absent","healthy","stopped"))
+    version = ask("Reviewed Cloud Browser version", "0.9.1-rc1", lambda x:match(VERSION,x))
+    p = {"schema":1,"mode":mode,"version":version,
+         "revision":ask("Reviewed 40-character source revision",check=lambda x:match(r"[0-9a-f]{40}",x)),
+         "image_id":ask("Reviewed exact sha256: image ID",check=lambda x:match("sha256:"+HEX,x)),
+         "artifact":ask("Artifact (local/bundle)", "local", lambda x:x in ("local","bundle")),
+         "checkpoint":ask("Reviewed recovery checkpoint identifier",version.replace(".","-")+"-recovery",lambda x:match(NAME,x))}
+    if mode == "absent":
+        print("Host baseline:", OS_BASELINE, "—", OS_IMAGE)
+        p.update(host_os=OS_BASELINE,host_image=OS_IMAGE,
+                 host_image_sha256=ask("Independently verified OS-image SHA-256",check=lambda x:match(HEX,x)))
+    if p["artifact"]=="bundle":
+        p.update(bundle_dir=ask("Absolute bundle directory",check=lambda x:Path(x).is_absolute() and all(ord(c)>=32 for c in x)),
+                 run=ask("Qualification run ID",check=lambda x:match(r"[1-9][0-9]*",x)),
+                 sums_sha256=ask("Independently reviewed SHA256SUMS digest",check=lambda x:match(HEX,x)))
+    stem=version.replace(".","-")
+    p["stage_plan"]=version+".json" if mode=="healthy" else ask("Stage plan filename",stem+"-stage.json",lambda x:match(PLAN,x))
+    p["activation_plan"]=p["stage_plan"] if mode=="healthy" else ask("Activation plan filename",stem+"-activate.json",lambda x:match(PLAN,x) and x!=p["stage_plan"])
+    p["review_plan"]=ask("Closeout review filename",stem+"-review.json",lambda x:match(PLAN,x) and x not in (p["stage_plan"],p["activation_plan"]))
+    return validate(p)
+
+
+def unique(pairs):
+    result={}
+    for k,v in pairs:
+        require(k not in result,"Duplicate input field")
+        result[k]=v
+    return result
+
+
+def save(path, p):
+    raw=(json.dumps(validate(p),indent=2,sort_keys=True)+"\n").encode()
+    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,"wb") as f:
+        f.write(raw);f.flush();os.fsync(f.fileno())
+
+
+def load(path):
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,"rb") as f:
+        st=os.fstat(f.fileno())
+        require(stat.S_ISREG(st.st_mode) and st.st_uid==os.geteuid() and not st.st_mode&0o077,
+                "Use your own private regular input file")
+        raw=f.read(16385)
+        require(len(raw)<=16384,"Input file too large")
+    return validate(json.loads(raw,object_pairs_hook=unique))
+
+
+def phases(p):
+    validate(p)
+    tag="stars-cloud-browser:"+p["version"]+"-local"
+    ids=["--tag",tag,"--image-id",p["image_id"]]
+    plan=APPROVALS+p["stage_plan"]
+    activation=APPROVALS+p["activation_plan"]
+    review=APPROVALS+p["review_plan"]
+    start=["sudo","python3","scripts/"]
+    def cmd(script,*args):
+        return start[:2]+[start[2]+script,*args]
+    pre=["--version",p["version"],"--revision",p["revision"],"--image-id",p["image_id"]]
+    if p["artifact"]=="local":
+        pre=["--local-only"]+pre
+    else:
+        pre=[p["bundle_dir"]]+pre+["--run",p["run"],"--sums-sha256",p["sums_sha256"]]
+    common={"readiness":cmd("install_readiness.py"),"preflight":cmd("install_preflight.py",*pre)}
+    if p["mode"]=="healthy":
+        common.update(prepare=cmd("install_steps.py","healthy-prepare",*ids),
+                      review=cmd("install_steps.py","healthy-review","--plan",plan),
+                      activate=cmd("install_steps.py","healthy-cutover","--plan",plan))
+    else:
+        common.update(draft=cmd("install_steps.py","offline-draft","--baseline",p["mode"],*ids,"--checkpoint-id",p["checkpoint"],"--plan",plan),
+                      prepare=cmd("install_steps.py","offline-prepare","--plan",plan),
+                      stage=cmd("install_steps.py","offline-stage","--plan",plan),
+                      activate=cmd("install_steps.py","offline-activate","--plan",activation))
+    common.update(observe=cmd("install_steps.py","observe-running","--plan",activation),
+                  closeout=cmd("install_steps.py","finalize-running","--plan",activation,"--review",review),
+                  journal=cmd("install_steps.py","journal"))
+    return common
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    sub=parser.add_subparsers(dest="action",required=True)
+    a=sub.add_parser("new");a.add_argument("--output",type=Path,required=True)
+    b=sub.add_parser("show");b.add_argument("--inputs",type=Path,required=True)
+    b.add_argument("--phase",required=True)
+    args=parser.parse_args()
+    try:
+        if args.action=="new":
+            p=questionnaire()
+            save(args.output,p)
+            print("Private inputs saved; no credentials, installation or approvals generated.")
+        else:
+            p=load(args.inputs); choices=phases(p)
+            require(args.phase in choices,"Phase unavailable for this baseline")
+            print(shlex.join(choices[args.phase]))
+            print("STOP: review this one command and its existing prerequisites before invoking.",file=sys.stderr)
+        return 0
+    except (ValueError,OSError,EOFError,KeyboardInterrupt):
+        print("STOP: inputs missing, invalid, interrupted or already exist; no phase executed.",file=sys.stderr)
+        return 2
+
+
+if __name__=="__main__":
+    sys.exit(main())
