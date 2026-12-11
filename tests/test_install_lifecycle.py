@@ -40,7 +40,7 @@ class P0(unittest.TestCase):
             put(root/".env",b"synthetic")
             (root/"backups").mkdir(mode=0o700)
             (root/"security/release-approvals").mkdir(mode=0o700)
-            put(root/"draft-manifest.json",json.dumps(dict(schema=1,kind="unapproved-configuration-draft",approved=False,release_eligible=False,files=files)).encode())
+            put(root/"draft-manifest.json",json.dumps(dict(schema=1,config_schema=1,installer_version="0.9.1",kind="unapproved-configuration-draft",approved=False,release_eligible=False,files=files)).encode())
             self.assertEqual(l.draft_status(root),"complete_unapproved")
             put(root/"compose.yaml",b"changed")
             self.assertEqual(l.draft_status(root),"partial_or_changed")

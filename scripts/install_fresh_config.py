@@ -58,7 +58,7 @@ def render(source, version, image, hostname, token_factory=secrets.token_urlsafe
             "security/seccomp_profile.json":seccomp,"security/firewall.py":firewall,".env":env.encode()}
 
 
-def write_draft(output,files):
+def write_draft(output,files,identity=None):
     # Only a new private draft below a protected parent. Never write the live root.
     output=Path(output)
     need(output.is_absolute() and output.parent==output.parent.resolve()
@@ -74,10 +74,12 @@ def write_draft(output,files):
         fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
         with os.fdopen(fd,"wb") as f:
             f.write(data);f.flush();os.fsync(f.fileno())
-    manifest={"schema":1,"kind":"unapproved-configuration-draft","approved":False,
+    manifest={"schema":1,"config_schema":1,"installer_version":"0.9.1","kind":"unapproved-configuration-draft","approved":False,
               "release_eligible":False,"files":{k:hashlib.sha256(v).hexdigest() for k,v in files.items() if k!=".env"},
               "private_configuration": "generated locally; not printed",
               "checkpoint": "not created; independent recovery review required"}
+    if identity is not None:
+        manifest["release_identity"]=identity
     fd=os.open(output/"draft-manifest.json",os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
     with os.fdopen(fd,"w") as f:
         json.dump(manifest,f,indent=2,sort_keys=True);f.write("\n");f.flush();os.fsync(f.fileno())
@@ -93,7 +95,7 @@ def main():
         need(os.geteuid()==0,"Use authorized local root administration")
         need(not os.path.lexists(LIVE),"Existing installation; never replace configuration")
         files=render(SOURCE,a.version,a.image_id,a.hostname)
-        write_draft(a.output,files)
+        write_draft(a.output,files,{"version":a.version,"image_id":a.image_id,"hostname":a.hostname})
         print("Private configuration draft created. STOP: review exact artifact, host containment and recovery before any install.")
         return 0
     except (ValueError,OSError,KeyboardInterrupt):

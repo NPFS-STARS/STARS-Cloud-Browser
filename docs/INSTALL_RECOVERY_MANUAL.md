@@ -23,3 +23,11 @@ install_lifecycle.py diagnostic uses existing read-only readiness and root disk 
 ## P2 — Qualification suite and closeout
 
 Run python3 -m unittest discover -s tests -p 'test_install*.py' from reviewed source. All results are source-level; separate actual host provisioning, independent fresh and upgrade rehearsals, recovery and rollback, and exact-artifact acceptance are mandatory. Preserve original historical v0.9.0-rc1 evidence. This manual does not authorize service start, automatic retries, firewall changes or deployment. Keep failed evidence, exact revisions and independently reviewed approval records. STOP if any required check is missing or failed.
+
+## Lifecycle follow-up
+
+Fresh draft manifests now persist installer version 0.9.1, configuration schema 1 and the saved release/hostname identity. Unversioned or changed drafts require review, not silent migration. `install_inputs.py resume-local --inputs PRIVATE_INPUTS` automatically checks actual absent baseline and already installed prerequisites; it reuses a complete matching draft or completes only a missing inert configuration draft. It never installs packages on resume, overwrites incomplete files, changes live configuration, stages or activates the browser. Deployed schema adoption remains separate.
+
+`install_lifecycle.py collect` reads a single current sample from the fixed local service: Docker CLI memory usage (rounded), minimum free space on root and Docker storage, restart count and hashed generation. It checks that the generation stays constant across observation. Capture multiple samples through separately reviewed local monitoring if needed; no service or schedule is installed. The trend parser consumes a private JSON array of these observations.
+
+The v0.9.1 installer preflight requires an independently pinned release manifest (`--release-manifest PATH --manifest-sha256 SHA256`); version, revision, image identity and evidence hashes must match before artifact verification. New questionnaires collect both values once. Older saved inputs remain readable, but the v0.9.1 preflight stops if those fields are missing. This is not final release provenance or approval; the integrated candidate has not yet been built.

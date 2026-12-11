@@ -12,6 +12,9 @@ import re
 import shutil
 import stat
 import sys
+import subprocess
+import time
+from decimal import Decimal
 
 import install_readiness as readiness
 
@@ -72,6 +75,9 @@ def draft_status(path):
              and m.get("release_eligible") is False and
              m.get("kind") == "unapproved-configuration-draft", "Unexpected draft manifest")
         need(set(m.get("files", {})) == PUBLIC_FILES, "Wrong draft file inventory")
+        if "config_schema" not in m or "installer_version" not in m:
+            return "legacy_review_required"
+        need(type(m["config_schema"]) is int and m["config_schema"]==CONFIG_SCHEMA and m["installer_version"]==INSTALLER_VERSION, "Draft schema differs")
         security = (path/"security").lstat()
         need(stat.S_ISDIR(security.st_mode) and security.st_uid==os.geteuid()
              and not security.st_mode&0o077, "Unprotected security directory")
@@ -97,7 +103,7 @@ def resume_report(baseline, draft, journal):
         next_step = "review_protected_transaction"
     elif baseline in ("unknown","partial","attention"):
         next_step = "inspect_baseline"
-    elif draft == "partial_or_changed":
+    elif draft in ("partial_or_changed","legacy_review_required"):
         next_step = "review_incomplete_draft"
     elif baseline == "absent":
         next_step = "review_draft" if draft == "complete_unapproved" else "prepare_local"
@@ -133,9 +139,14 @@ def validate_manifest(m, expected_revision, expected_image):
             "release_eligible":False}
 
 
-def verify_manifest(path, revision, image):
+def verify_manifest(path, revision, image, expected_version=None, expected_sha256=None):
     path=Path(path)
-    m=json_private(path)
+    raw=read_private(path)
+    if expected_sha256 is not None:
+        need(isinstance(expected_sha256,str) and HEX.fullmatch(expected_sha256) and hashlib.sha256(raw).hexdigest()==expected_sha256,"Independent manifest pin mismatch")
+    m=json.loads(raw,object_pairs_hook=unique)
+    if expected_version is not None:
+        need(m.get("version")==expected_version,"Wrong manifest release version")
     report=validate_manifest(m,revision,image)
     # Fixed public evidence filenames, no arbitrary paths from manifest.
     for name in sorted(EVIDENCE):
@@ -199,10 +210,40 @@ def diagnostic(assess=readiness.assessment, disk=shutil.disk_usage):
             "runtime_acceptance":"NOT_TESTED","release_eligible":False}
 
 
+def memory_bytes(value):
+    m=re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*(B|kB|MB|GB|KiB|MiB|GiB)",value.strip())
+    need(m is not None,"Unexpected Docker memory format")
+    scales={"B":1,"kB":1000,"MB":1000**2,"GB":1000**3,"KiB":1024,"MiB":1024**2,"GiB":1024**3}
+    n=int(Decimal(m[1])*scales[m[2]])
+    need(0<=n<=2**63-1,"Memory outside bounds")
+    return n
+
+
+def collect_sample(query=readiness.docker_query,disk=shutil.disk_usage,clock=time.time):
+    # Fixed local service only; no environment, logs, browser session or remote endpoint.
+    def identity():
+        raw=query("inspect","--format","{{.Id}} {{.State.StartedAt}} {{.RestartCount}} {{.State.Running}}",readiness.NAME).strip().split()
+        need(len(raw)==4 and HEX.fullmatch(raw[0]) and re.fullmatch(r"[0-9TZ:.\-+]+",raw[1]) and raw[2].isdecimal() and raw[3]=="true",
+             "Running generation unavailable")
+        return raw
+    before=identity()
+    usage=query("stats","--no-stream","--format","{{.MemUsage}}",readiness.NAME).strip().split(" / ")
+    need(len(usage)==2,"Invalid memory statistic")
+    memory=memory_bytes(usage[0])
+    root=query("info","--format","{{.DockerRootDir}}").strip()
+    need(Path(root).is_absolute() and "\n" not in root,"Docker data location unavailable")
+    free=min(disk("/").free,disk(root).free)
+    need(identity()==before,"Container generation changed during sampling")
+    generation=hashlib.sha256((" ".join(before[:2])).encode()).hexdigest()
+    return {"time":int(clock()),"memory_bytes":memory,"disk_free_bytes":free,
+            "restarts":int(before[2]),"generation":generation}
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     sub=p.add_subparsers(dest="action",required=True)
     sub.add_parser("diagnostic")
+    sub.add_parser("collect")
     s=sub.add_parser("draft-status");s.add_argument("draft",type=Path)
     m=sub.add_parser("manifest");m.add_argument("path",type=Path);m.add_argument("--revision",required=True);m.add_argument("--image-id",required=True)
     t=sub.add_parser("trend");t.add_argument("path",type=Path)
@@ -210,6 +251,8 @@ def main():
     try:
         if a.action=="diagnostic":
             result=diagnostic()
+        elif a.action=="collect":
+            result=collect_sample()
         elif a.action=="draft-status":
             result={"draft":draft_status(a.draft),"release_eligible":False}
         elif a.action=="manifest":
@@ -218,7 +261,7 @@ def main():
             result=trend(json_private(a.path))
         print(json.dumps(result,indent=2,sort_keys=True))
         return 0
-    except (OSError,ValueError,TypeError,AttributeError):
+    except (OSError,ValueError,TypeError,AttributeError,subprocess.SubprocessError):
         print("STOP: evidence unavailable, invalid or changed; review before continuing.",file=sys.stderr)
         return 2
 

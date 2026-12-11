@@ -20,6 +20,7 @@ BASE_KEYS = {"schema", "mode", "version", "revision", "image_id", "artifact",
              "checkpoint", "stage_plan", "activation_plan", "review_plan"}
 FRESH_KEYS = {"host_os", "host_image", "host_image_sha256"}
 FRESH_OPTIONAL = {"allowed_host"}
+MANIFEST_FIELDS = {"release_manifest","manifest_sha256"}
 HOSTNAME = r"(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*"
 BUNDLE_KEYS = {"bundle_dir", "run", "sums_sha256"}
 
@@ -39,9 +40,13 @@ def validate(p):
     require(p.get("mode") in ("absent", "healthy", "stopped"), "Invalid baseline")
     require(p.get("artifact") in ("local", "bundle"), "Invalid artifact source")
     keys = BASE_KEYS | (FRESH_KEYS if p["mode"] == "absent" else set()) | (BUNDLE_KEYS if p["artifact"] == "bundle" else set())
-    optional = FRESH_OPTIONAL if p["mode"] == "absent" else set()
+    optional = (FRESH_OPTIONAL if p["mode"] == "absent" else set()) | MANIFEST_FIELDS
     require(keys <= set(p) <= keys | optional, "Missing or unexpected input fields; no secrets or approval fields accepted")
     require(match(VERSION, p["version"]), "Invalid version")
+    if set(p)&MANIFEST_FIELDS:
+        require(MANIFEST_FIELDS <= set(p),"Both release manifest inputs required")
+        require(isinstance(p["release_manifest"],str) and Path(p["release_manifest"]).is_absolute() and all(ord(c)>=32 for c in p["release_manifest"]), "Absolute manifest path required")
+        require(match(HEX,p["manifest_sha256"]),"Independent manifest digest required")
     require(match(r"[0-9a-f]{40}", p["revision"]), "Exact source commit required")
     require(match("sha256:" + HEX, p["image_id"]), "Exact image ID required")
     require(match(NAME, p["checkpoint"]), "Invalid checkpoint ID")
@@ -94,6 +99,9 @@ def questionnaire():
         p.update(bundle_dir=ask("Absolute bundle directory",check=lambda x:Path(x).is_absolute() and all(ord(c)>=32 for c in x)),
                  run=ask("Qualification run ID",check=lambda x:match(r"[1-9][0-9]*",x)),
                  sums_sha256=ask("Independently reviewed SHA256SUMS digest",check=lambda x:match(HEX,x)))
+    if re.fullmatch(r"0\.9\.1(?:-rc[1-9][0-9]*)?",version):
+        p["release_manifest"]=ask("Absolute reviewed release manifest path",check=lambda x:Path(x).is_absolute() and all(ord(c)>=32 for c in x))
+        p["manifest_sha256"]=ask("Independently reviewed release manifest SHA-256",check=lambda x:match(HEX,x))
     stem=version.replace(".","-")
     p["stage_plan"]=version+".json" if mode=="healthy" else ask("Stage plan filename",stem+"-stage.json",lambda x:match(PLAN,x))
     p["activation_plan"]=p["stage_plan"] if mode=="healthy" else ask("Activation plan filename",stem+"-activate.json",lambda x:match(PLAN,x) and x!=p["stage_plan"])
@@ -142,6 +150,8 @@ def phases(p):
         pre=["--local-only"]+pre
     else:
         pre=[p["bundle_dir"]]+pre+["--run",p["run"],"--sums-sha256",p["sums_sha256"]]
+    if "release_manifest" in p:
+        pre+=["--release-manifest",p["release_manifest"],"--manifest-sha256",p["manifest_sha256"]]
     common={"readiness":cmd("install_readiness.py"),"preflight":cmd("install_preflight.py",*pre)}
     if p["mode"]=="absent":
         common["host-packages"]=cmd("install_host.py","packages")
@@ -181,6 +191,43 @@ def prepare_local(p, runner=None):
     return 0
 
 
+def resume_local(p, assess=None, packages=None, runner=None, draft_check=None, manifest_read=None):
+    """Resume only inert local preparation, never an installation transaction."""
+    import subprocess
+    import install_lifecycle as lifecycle
+    import install_readiness as readiness
+    import install_host as host
+    validate(p)
+    require(os.geteuid()==0 and p["mode"]=="absent","Fresh local preparation only")
+    require(not os.path.lexists("/opt/stars-cloud-browser"),"Existing installation; review transaction")
+    assess=assess or readiness.assessment
+    packages=packages or host.inventory
+    runner=runner or subprocess.run
+    draft_check=draft_check or lifecycle.draft_status
+    manifest_read=manifest_read or lifecycle.json_private
+    report=assess()
+    require(report["baseline"]=="absent","Actual baseline not verified absent")
+    present,missing,unavailable,attention=packages()
+    require(not missing and not unavailable and not attention and set(host.PACKAGES)<=set(present),"Package state requires review")
+    argv=phases(p)["fresh-config"]
+    output=Path(argv[-1])
+    status=draft_check(output)
+    if status=="complete_unapproved":
+        m=manifest_read(output/"draft-manifest.json")
+        require(m.get("release_identity")=={"version":p["version"],"image_id":p["image_id"],"hostname":p.get("allowed_host","localhost")},
+                "Saved draft belongs to different inputs")
+        return "reused_complete_draft"
+    require(status=="not_created","Incomplete or legacy draft; preserve for review")
+    # No package operation, no approval generation and no application start.
+    script=Path(__file__).resolve().parent/"install_fresh_config.py"
+    result=runner([sys.executable,"-E","-s",str(script),*argv[3:]],check=False)
+    require(result.returncode==0,"Draft preparation failed")
+    require(draft_check(output)=="complete_unapproved","Draft verification failed after preparation")
+    m=manifest_read(output/"draft-manifest.json")
+    require(m.get("release_identity")=={"version":p["version"],"image_id":p["image_id"],"hostname":p.get("allowed_host","localhost")},"Prepared draft identity differs")
+    return "completed_missing_draft"
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="action",required=True)
@@ -188,12 +235,16 @@ def main():
     b=sub.add_parser("show");b.add_argument("--inputs",type=Path,required=True)
     b.add_argument("--phase",required=True)
     c=sub.add_parser("prepare-local");c.add_argument("--inputs",type=Path,required=True)
+    d=sub.add_parser("resume-local");d.add_argument("--inputs",type=Path,required=True)
     args=parser.parse_args()
     try:
         if args.action=="new":
             p=questionnaire()
             save(args.output,p)
             print("Private inputs saved; no credentials, installation or approvals generated.")
+        elif args.action=="resume-local":
+            print(resume_local(load(args.inputs)))
+            print("STOP: independent configuration and recovery review; no activation.")
         elif args.action=="prepare-local":
             if prepare_local(load(args.inputs)):
                 return 2

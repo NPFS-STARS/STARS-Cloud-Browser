@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 import check_candidate_bundle as bundle
+import install_lifecycle as lifecycle
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "security"))
 from recovery_host_preflight import assess
 
@@ -128,7 +129,13 @@ def main():
     p.add_argument("--image-id", required=True)
     p.add_argument("--sums-sha256",
                    help="Digest of checksum list obtained independently of the downloaded bundle")
+    p.add_argument("--release-manifest",type=Path)
+    p.add_argument("--manifest-sha256")
     args = p.parse_args()
+    if bool(args.release_manifest)!=bool(args.manifest_sha256):
+        p.error("Both manifest path and independent digest required")
+    if lifecycle.VERSION.fullmatch(args.version) and not args.release_manifest:
+        p.error("v0.9.1 requires independently pinned release manifest")
     if args.local_only:
         if args.directory is not None or args.run is not None or args.sums_sha256 is not None:
             p.error("Local-only mode does not take archive inputs")
@@ -137,6 +144,9 @@ def main():
     try:
         # Cheap prerequisites before large archive reads.
         check_host()
+        evidence=None
+        if args.release_manifest:
+            evidence=lifecycle.verify_manifest(args.release_manifest,args.revision,args.image_id,args.version,args.manifest_sha256)
         if args.local_only:
             result = verify_local(args.version, args.revision, args.image_id)
             print("STOP 1: reuse only after independent artifact-origin review; continue with exact-image acceptance.")
@@ -144,6 +154,8 @@ def main():
             result = verify_bundle(args.directory, args.version, args.revision,
                                    args.run, args.image_id, args.sums_sha256)
             print("STOP 1: verify artifact origin and tag ownership before separately authorized import.")
+        if evidence is not None:
+            result["release_manifest"]=evidence
         print(json.dumps(result, sort_keys=True))
         print("No images imported, services changed, or release approvals created.")
     except (OSError, ValueError, subprocess.SubprocessError):
