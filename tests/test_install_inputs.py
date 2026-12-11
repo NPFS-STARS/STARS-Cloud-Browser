@@ -17,9 +17,11 @@ class Inputs(unittest.TestCase):
         self.assertIn("healthy-prepare",phases["prepare"])
         self.assertIn("--local-only",phases["preflight"])
         self.assertNotIn("stage",phases)
+        self.assertNotIn("host-packages",phases)
     def test_absent(self):
         p=fixture("absent","bundle");phases=m.phases(p)
         self.assertIn("absent",phases["draft"])
+        self.assertEqual(phases["host-packages"][-2:],["scripts/install_host.py","packages"])
         self.assertIn(p["bundle_dir"],phases["preflight"])
         self.assertIn(m.APPROVALS+p["activation_plan"],phases["activate"])
     def test_stopped(self):

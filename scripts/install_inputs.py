@@ -138,6 +138,8 @@ def phases(p):
     else:
         pre=[p["bundle_dir"]]+pre+["--run",p["run"],"--sums-sha256",p["sums_sha256"]]
     common={"readiness":cmd("install_readiness.py"),"preflight":cmd("install_preflight.py",*pre)}
+    if p["mode"]=="absent":
+        common["host-packages"]=cmd("install_host.py","packages")
     if p["mode"]=="healthy":
         common.update(prepare=cmd("install_steps.py","healthy-prepare",*ids),
                       review=cmd("install_steps.py","healthy-review","--plan",plan),
