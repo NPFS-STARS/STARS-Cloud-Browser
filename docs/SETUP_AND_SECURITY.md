@@ -1,5 +1,7 @@
 # STARS Cloud Browser — Complete Self-Hosting & Security Guide
 
+> For v0.9.1 and newer candidate planning, begin with [empty-host and upgrade reconciliation](INSTALL_FROM_EMPTY_OR_UPGRADE.md) and [guarded installation stages](INSTALL_STAGES.md). The direct Compose examples below describe historical provisioning and are not the next release's protected activation procedure.
+
 **Historical installation baseline:** v0.4.1 (November 2026); later upgrade procedure in section 14A · **License:** AGPL-3.0-only · **Intended host:** small Linux VPS with Docker and Tailscale.
 
 This is a practical installation and operations guide for the [STARS Cloud Browser repository](https://github.com/NPFS-STARS/STARS-Cloud-Browser). It distinguishes the **working reference deployment** from **procedures every new host must independently verify**. The goal is a private, lightweight Chromium browser reachable from a phone without exposing its web UI to the public Internet, plus an optional, separately authenticated ChatGPT MCP connection.

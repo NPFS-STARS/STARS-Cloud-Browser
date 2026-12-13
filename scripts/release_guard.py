@@ -771,6 +771,18 @@ def prepare_draft(version, tag, expected):
     return path
 
 
+def prepare_only(version, expected):
+    """Qualify and create an unapproved draft; never enter cutover."""
+    need(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-rc[1-9][0-9]*)?",version),"Invalid release version")
+    need(DIGEST.fullmatch(expected),"Expected reviewed image digest required")
+    tag="stars-cloud-browser:"+version+"-local"
+    need(not os.path.lexists(pending_path()),"Pending cutover journal; resolve through reviewed recovery")
+    need(not os.path.lexists(APPROVALS/(version+".json")),"Existing plan; will not overwrite")
+    smoke(tag,expected)
+    runtime_acceptance(tag,expected)
+    return prepare_draft(version,tag,expected)
+
+
 def upgrade(version, expected):
     """Operator entry point: tests and existing protected approval, never bypass."""
     need(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-rc[0-9]+)?",version),"Invalid release version")
@@ -1068,6 +1080,7 @@ def main():
     t=subs.add_parser("test",help="Non-destructive dry run"); t.add_argument("--tag",required=True); t.add_argument("--image-id",required=True)
     s=subs.add_parser("smoke",help="Basic isolated browser diagnostics (not full acceptance)"); s.add_argument("--tag",required=True); s.add_argument("--image-id",required=True)
     r=subs.add_parser("accept",help="Isolated exact-image runtime integration tests"); r.add_argument("--tag",required=True); r.add_argument("--image-id",required=True)
+    o=subs.add_parser("prepare-only",help="Qualify and create an unapproved draft; never cut over"); o.add_argument("version"); o.add_argument("--image-id",required=True)
     u=subs.add_parser("upgrade",help="Run smoke and acceptance, then use an independently approved plan if present"); u.add_argument("version"); u.add_argument("--image-id",required=True)
     p=subs.add_parser("status",help="Show outstanding release gates in a protected plan"); p.add_argument("--plan",type=Path,required=True)
     b=subs.add_parser("checkpoint-config",help="Create configuration-only backup"); b.add_argument("--tag",required=True); b.add_argument("--image-id",required=True); b.add_argument("--change-id",required=True)
@@ -1085,6 +1098,7 @@ def main():
         elif a.mode=="test": preflight(a.tag,a.image_id)
         elif a.mode=="smoke": smoke(a.tag,a.image_id)
         elif a.mode=="accept": runtime_acceptance(a.tag,a.image_id)
+        elif a.mode=="prepare-only": prepare_only(a.version,a.image_id)
         elif a.mode=="upgrade":
             if not upgrade(a.version,a.image_id): raise SystemExit(2)
         elif a.mode=="status":
