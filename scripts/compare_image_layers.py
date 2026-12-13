@@ -24,7 +24,7 @@ def hash_stream(f, size):
         raise ValueError("Truncated entry")
     return h.hexdigest()
 
-def layer_entries(layer):
+def layer_entries(layer, *, metadata_digest=None):
     rows = []
     for m in layer:
         if len(rows) >= MAX_ENTRIES:
@@ -36,11 +36,19 @@ def layer_entries(layer):
         metadata = [m.type.hex(), m.mode, m.uid, m.gid, m.uname, m.gname,
                     m.mtime, m.linkname, m.size, m.devmajor, m.devminor,
                     sorted(m.pax_headers.items())]
-        meta = hashlib.sha256(json.dumps(metadata, separators=(",", ":")).encode()).hexdigest()
+        wire = json.dumps(metadata, separators=(",", ":")).encode()
+        if metadata_digest is None:
+            meta = hashlib.sha256(wire).hexdigest()
+        else:
+            # Trusted caller only. Large file entries retain the existing streaming path.
+            digest = metadata_digest(wire)
+            if type(digest) is not bytes or len(digest) != 32:
+                raise RuntimeError("Invalid selected metadata digest")
+            meta = digest.hex()
         rows.append([str(p), data, meta])
     return rows
 
-def inspect(path):
+def inspect(path, *, metadata_digest=None):
     with tarfile.open(path, "r:*") as outer:
         member = outer.getmember("manifest.json")
         if not member.isfile() or member.size > MAX_MANIFEST:
@@ -54,7 +62,7 @@ def inspect(path):
             if not member.isfile():
                 raise ValueError("Invalid layer")
             with tarfile.open(fileobj=outer.extractfile(member), mode="r|*") as layer:
-                layers.append(layer_entries(layer))
+                layers.append(layer_entries(layer, metadata_digest=metadata_digest))
         return layers
 
 def compare(a, b):
