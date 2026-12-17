@@ -1,5 +1,10 @@
 # STARS Cloud Browser
 
+## Documentation reconciliation — 2026-12-16
+
+[PR #50](https://github.com/NPFS-STARS/STARS-Cloud-Browser/pull/50) merged v0.9.1 guarded installation lifecycle and personal-browser reconciliation. See [empty host versus upgrade](https://github.com/NPFS-STARS/STARS-Cloud-Browser/blob/main/docs/INSTALL_FROM_EMPTY_OR_UPGRADE.md). This is a development-source checkpoint, not a production release. Preserve v0.9.0-rc1 evidence as revision-specific; exact-artifact qualification, interrupted recovery, fresh/upgrade acceptance and release approval are separate.
+
+
 > **Start here:** [Complete self-hosting, Tailnet setup and VPS security guide](docs/SETUP_AND_SECURITY.md) — installation, private HTTPS, MCP, firewall acceptance, maintenance and rollback.
 
 **Private, Tailnet-first AI browser with human takeover**, ChatGPT MCP controls, a compact mobile viewer, bounded file transfers and low-resource live MJPEG streaming. The AI and authenticated viewer share a browser session, with durable privacy pauses and explicit owner release.

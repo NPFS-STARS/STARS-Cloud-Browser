@@ -1,5 +1,10 @@
 # RC1 unattended qualification suites
 
+## Documentation reconciliation — 2026-12-16
+
+[PR #50](https://github.com/NPFS-STARS/STARS-Cloud-Browser/pull/50) merged v0.9.1 guarded installation lifecycle and personal-browser reconciliation. See [empty host versus upgrade](https://github.com/NPFS-STARS/STARS-Cloud-Browser/blob/main/docs/INSTALL_FROM_EMPTY_OR_UPGRADE.md). This is a development-source checkpoint, not a production release. Preserve v0.9.0-rc1 evidence as revision-specific; exact-artifact qualification, interrupted recovery, fresh/upgrade acceptance and release approval are separate.
+
+
 The two suites produce evidence only. They never approve a release, change host
 security policy, install an image, access production profiles, or enable ingress.
 Preserve the previously verified candidate and rollback checkpoint.
